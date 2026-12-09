@@ -4306,21 +4306,46 @@ const ocupacao = String(formData['radio-occupation'] || '').trim();
         }
         console.log('✅ Cliente salvo:', clienteData);
 
-        // 4.1. Cria/atualiza form_ds160 (só se NÃO foi bloqueado)
-        if (formExistente) {
-            await supabase.from('form_ds160')
-                .update({ dados_formulario: formData, status: 'rascunho', updated_at: new Date().toISOString() })
-                .eq('id', formExistente.id);
-        } else {
-            await supabase.from('form_ds160')
-                .insert({
-                    cliente_id: clienteData.id,
-                    id_cliente: clienteData.id,  // mantém por compatibilidade
-                    dados_formulario: formData,
-                    status: 'rascunho',
-                    created_at: new Date().toISOString(),
-                    updated_at: new Date().toISOString()
-                });
+        // 4.1. Cria/atualiza form_ds160 e verifica a gravação
+        let formSaveError = null;
+        try {
+            if (formExistente) {
+                const { error } = await supabase
+                    .from('form_ds160')
+                    .update({
+                        dados_formulario: formData,
+                        status: 'rascunho',
+                        updated_at: new Date().toISOString()
+                    })
+                    .eq('id', formExistente.id)
+                    .select('id')
+                    .single();
+                formSaveError = error;
+            } else {
+                const { error } = await supabase
+                    .from('form_ds160')
+                    .insert({
+                        cliente_id: clienteData.id,
+                        id_cliente: clienteData.id,
+                        dados_formulario: formData,
+                        status: 'rascunho',
+                        created_at: new Date().toISOString(),
+                        updated_at: new Date().toISOString()
+                    })
+                    .select('id')
+                    .single();
+                formSaveError = error;
+            }
+        } catch (err) {
+            formSaveError = err;
+        }
+
+        if (formSaveError) {
+            console.error('❌ Erro ao salvar form_ds160:', formSaveError.message || formSaveError);
+            return res.status(500).json({
+                success: false,
+                message: 'Erro ao salvar formulário DS-160.'
+            });
         }
 
             try {
