@@ -267,6 +267,19 @@ async function proximoSufixoFamiliar(telefoneBase) {
         if (!isNaN(n) && n > maior) maior = n;
     }
 
+    // Também considera sufixos já gravados na coluna telefone
+    const { data: dataTel, error: errorTel } = await supabase
+        .from('clientes')
+        .select('telefone')
+        .like('telefone', `${base}-%`);
+    if (errorTel) throw errorTel;
+    for (const row of (dataTel || [])) {
+        const m2 = String(row.telefone || '').match(/^(\d+)-(\d+)$/);
+        if (!m2 || m2[1] !== base) continue;
+        const n2 = parseInt(m2[2], 10);
+        if (!isNaN(n2) && n2 > maior) maior = n2;
+    }
+
     return String(maior + 1).padStart(2, '0');
 }
 
@@ -3969,7 +3982,26 @@ app.post('/api/submit-ds160', async (req, res) => {
         if (!nomeValido || !emailValido || !telefoneValido) {
             return res.status(400).json({ success: false, message: 'Nome, email e telefone são obrigatórios.' });
         }
-        const cleanPhone = limparTelefone(telefoneValido);
+        // Proponente sem telefone próprio (só modo familiar): (00) 0000-0000
+        const digitosTel = String(telefoneValido).replace(/\D/g, '');
+        const semTelefoneProprio = digitosTel.length > 0 && /^0+$/.test(digitosTel);
+        let cleanPhone;
+        if (semTelefoneProprio) {
+            const modoReq = String(formData.modo || 'unico').trim().toLowerCase();
+            if (modoReq !== 'familiar' || !formData.telefone_titular) {
+                return res.status(400).json({ success: false, message: 'Telefone inválido. O telefone (00) 0000-0000 só é aceito no preenchimento familiar.' });
+            }
+            const telTitularReq = limparTelefone(formData.telefone_titular);
+            const { data: titularReq } = telTitularReq
+                ? await supabase.from('clientes').select('id').eq('telefone', telTitularReq).maybeSingle()
+                : { data: null };
+            if (!titularReq) {
+                return res.status(400).json({ success: false, message: 'Titular não encontrado. Verifique o telefone do titular.' });
+            }
+            cleanPhone = telTitularReq; // confirmações vão para o titular
+        } else {
+            cleanPhone = limparTelefone(telefoneValido);
+        }
         if (!cleanPhone) return res.status(400).json({ success: false, message: 'Número de telefone inválido.' });
 
         // Validação de ocupação/educação/emprego (segunda barreira, além do frontend)
@@ -3996,11 +4028,16 @@ app.post('/api/submit-ds160', async (req, res) => {
         // ============================================================
         // 1. VERIFICA SE CLIENTE JÁ EXISTE (SEM upsert — só SELECT)
         // ============================================================
-        const { data: clienteExistente } = await supabase
-            .from('clientes')
-            .select('id, telefone, tipo_contato')
-            .eq('telefone', cleanPhone)
-            .maybeSingle();
+        // Dependente sem telefone próprio é sempre cadastro novo (não consulta duplicidade)
+        let clienteExistente = null;
+        if (!semTelefoneProprio) {
+            const { data: clienteBusca } = await supabase
+                .from('clientes')
+                .select('id, telefone, tipo_contato')
+                .eq('telefone', cleanPhone)
+                .maybeSingle();
+            clienteExistente = clienteBusca;
+        }
 
         // ============================================================
         // 2. VERIFICA SE JÁ EXISTE FORMULÁRIO DS-160
