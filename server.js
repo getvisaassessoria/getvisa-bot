@@ -18,7 +18,7 @@ const cron = require('node-cron');
 const multer = require('multer');
 const auth = require('./middleware/auth');
 const app = express();
-const resend = new Resend(process.env.RESEND_API_KEY || '');
+const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : { emails: { send: async () => { console.log('📧 E-mail desativado (sem RESEND_API_KEY): envio ignorado'); return { data: null, error: null }; } } };
 const PORT = process.env.PORT || 10000;
 const LINK_PORTAL = 'https://app.getvisa.com.br/meu-processo';
 const userTimeouts = new Map(); // 🆕 Controle de Debounce
