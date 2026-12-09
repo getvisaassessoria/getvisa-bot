@@ -3998,7 +3998,7 @@ app.post('/api/submit-ds160', async (req, res) => {
         // ============================================================
         const { data: clienteExistente } = await supabase
             .from('clientes')
-            .select('id, telefone')
+            .select('id, telefone, tipo_contato')
             .eq('telefone', cleanPhone)
             .maybeSingle();
 
