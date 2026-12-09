@@ -3964,7 +3964,7 @@ app.post('/api/submit-ds160', async (req, res) => {
         if (!nomeValido || !emailValido || !telefoneValido) {
             return res.status(400).json({ success: false, message: 'Nome, email e telefone são obrigatórios.' });
         }
-                const cleanPhone = limparTelefone(telefoneValido);
+        const cleanPhone = limparTelefone(telefoneValido);
         if (!cleanPhone) return res.status(400).json({ success: false, message: 'Número de telefone inválido.' });
 
         const BLOQUEAR_REENVIO = process.env.BLOCK_DS160_RESUBMIT === 'true';
@@ -4093,7 +4093,134 @@ app.post('/api/submit-ds160', async (req, res) => {
             });
         }
 
-                // ============================================================
+const ocupacao = String(formData['radio-occupation'] || '').trim();
+        const ocupacoesValidas = new Set([
+            'Profissional',
+            'Estudante',
+            'Aposentado',
+            'Dona de Casa'
+        ]);
+
+        if (!ocupacoesValidas.has(ocupacao)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Selecione uma ocupação principal válida.'
+            });
+        }
+
+        if (['Profissional', 'Estudante'].includes(ocupacao)) {
+            const camposObrigatoriosTrabalho = [
+                'employer_name',
+                'employer_address',
+                'employer_city',
+                'employer_state',
+                'employer_zip',
+                'employer_country',
+                'employer_phone',
+                'employer_start',
+                'employer_income',
+                'employer_duties'
+            ];
+
+            const camposAusentes = camposObrigatoriosTrabalho.filter(function(campo) {
+                return !String(formData[campo] || '').trim();
+            });
+
+            if (camposAusentes.length > 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Preencha todos os campos obrigatórios de trabalho ou estudo.',
+                    campos_ausentes: camposAusentes
+                });
+            }
+        }
+
+                const gruposRepetiveis = [
+            {
+                ativo: formData['radio-other-occupations'] === 'one',
+                campos: [
+                    'other_employer_name[]',
+                    'other_employer_address[]',
+                    'other_employer_city[]',
+                    'other_employer_state[]',
+                    'other_employer_zip[]',
+                    'other_employer_phone[]',
+                    'other_employer_start[]',
+                    'other_employer_income[]',
+                    'other_employer_duties[]'
+                ]
+            },
+            {
+                ativo: formData['radio-prev-employment'] === 'YES',
+                campos: [
+                    'prev_employer_name[]',
+                    'prev_employer_address[]',
+                    'prev_employer_city[]',
+                    'prev_employer_state[]',
+                    'prev_employer_zip[]',
+                    'prev_employer_phone[]',
+                    'prev_employer_job[]',
+                    'prev_employer_supervisor[]',
+                    'prev_employer_start[]',
+                    'prev_employer_end[]',
+                    'prev_employer_duties[]'
+                ]
+            },
+            {
+                ativo: formData['radio-education'] === 'YES',
+                campos: [
+                    'edu_institution[]',
+                    'edu_address[]',
+                    'edu_city[]',
+                    'edu_state[]',
+                    'edu_course[]',
+                    'edu_start[]',
+                    'edu_end[]'
+                ]
+            }
+        ];
+
+        for (const grupo of gruposRepetiveis) {
+            if (!grupo.ativo) continue;
+
+            const valoresPorCampo = grupo.campos.map(function(campo) {
+                const valor = formData[campo];
+
+                if (Array.isArray(valor)) return valor;
+                if (valor === undefined || valor === null) return [];
+                return [valor];
+            });
+
+            const totalItens = Math.max(
+                ...valoresPorCampo.map(function(valores) {
+                    return valores.length;
+                }),
+                0
+            );
+
+            const camposAusentes = [];
+
+            for (let indice = 0; indice < totalItens; indice++) {
+                grupo.campos.forEach(function(campo, indiceCampo) {
+                    const valor = valoresPorCampo[indiceCampo][indice];
+
+                    if (!String(valor || '').trim()) {
+                        camposAusentes.push(`${campo}[${indice}]`);
+                    }
+                });
+            }
+
+            if (totalItens === 0 || camposAusentes.length > 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Preencha todos os campos obrigatórios dos blocos selecionados de trabalho e educação.',
+                    campos_ausentes: camposAusentes
+                });
+            }
+        }
+        const modo = String(formData.modo || 'unico').trim().toLowerCase();
+
+        // ============================================================
         // 4. FLUXO NORMAL (primeira vez OU bloqueio desligado)
         //    Aqui SIM faz upsert em clientes
         // ============================================================
@@ -4102,7 +4229,7 @@ app.post('/api/submit-ds160', async (req, res) => {
         let clienteTitularId = null;
         let telefoneFinal = cleanPhone; // O telefone que vai pro banco
 
-        if (formData.modo === 'familiar' && formData.telefone_titular) {
+        if (modo === 'familiar' && formData.telefone_titular) {
             // O frontend mandou o telefone do pai/mãe
             const telefoneTitular = limparTelefone(formData.telefone_titular);
 
