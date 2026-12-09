@@ -125,7 +125,7 @@ console.log(`✅ Cliente Supabase: ${supabase ? 'INICIALIZADO' : 'NÃO DISPONÍV
        console.error('❌ ADMIN_API_KEY não definida. Encerrando.');
        process.exit(1);
    }
-   
+
 
 // ============================================================
 // 4. MIDDLEWARES E CONFIGURAÇÕES EXPRESS
