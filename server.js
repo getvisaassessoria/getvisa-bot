@@ -3972,6 +3972,25 @@ app.post('/api/submit-ds160', async (req, res) => {
         const cleanPhone = limparTelefone(telefoneValido);
         if (!cleanPhone) return res.status(400).json({ success: false, message: 'Número de telefone inválido.' });
 
+        // Validação de ocupação/educação/emprego (segunda barreira, além do frontend)
+        const campoVazio = (v) => v === undefined || v === null || String(v).trim() === '';
+        const listaPreenchida = (v) => (Array.isArray(v) ? v : (v === undefined ? [] : [v])).some(x => !campoVazio(x));
+        const errosObrig = [];
+        const ocupacaoForm = formData['radio-occupation'];
+        if (campoVazio(ocupacaoForm)) errosObrig.push('Ocupação atual');
+        if (['Profissional', 'Estudante'].includes(ocupacaoForm) && campoVazio(formData.employer_name)) {
+            errosObrig.push('Nome do empregador/instituição');
+        }
+        if (formData['radio-education'] === 'YES' && !listaPreenchida(formData['edu_institution[]'])) {
+            errosObrig.push('Instituição de ensino');
+        }
+        if (formData['radio-prev-employment'] === 'YES' && !listaPreenchida(formData['prev_employer_name[]'])) {
+            errosObrig.push('Emprego anterior');
+        }
+        if (errosObrig.length) {
+            return res.status(400).json({ success: false, message: 'Campos obrigatórios ausentes: ' + errosObrig.join(', ') });
+        }
+
         const BLOQUEAR_REENVIO = process.env.BLOCK_DS160_RESUBMIT === 'true';
 
         // ============================================================
