@@ -2158,23 +2158,44 @@ function showStep(step) {
 function validateStep(step) {
     var section = document.querySelector('.form-section[data-step="' + step + '"]');
     if (!section) return true;
-    
-    // Buscar apenas campos obrigatórios que estão VISÍVEIS
-    var allInputs = section.querySelectorAll('input, select, textarea');
+
     var valid = true;
     var firstInvalid = null;
+    var radioGroups = new Set();
 
-    allInputs.forEach(function(input) {
-        // Verificar se o input está visível e tem required
-        if (input.hasAttribute('required') && input.offsetParent !== null && input.type !== 'hidden') {
-            var value = input.value.trim();
-            if (value === '' || value === null) {
-                input.style.borderColor = '#dc3545';
+    section.querySelectorAll('input, select, textarea').forEach(function(input) {
+        if (!input.hasAttribute('required') ||
+            input.offsetParent === null ||
+            input.type === 'hidden') {
+            return;
+        }
+
+        if (input.type === 'radio') {
+            if (radioGroups.has(input.name)) return;
+            radioGroups.add(input.name);
+
+            var radios = section.querySelectorAll('input[type="radio"]');
+            var marcado = Array.from(radios).some(function(radio) {
+                return radio.name === input.name && radio.checked;
+            });
+
+            var grupo = input.closest('.radio-group');
+            if (!marcado) {
                 valid = false;
+                if (grupo) grupo.style.outline = '2px solid #dc3545';
                 if (!firstInvalid) firstInvalid = input;
-            } else {
-                input.style.borderColor = '#ddd';
+            } else if (grupo) {
+                grupo.style.outline = '';
             }
+            return;
+        }
+
+        if (input.value.trim() === '') {
+            input.style.borderColor = '#dc3545';
+            valid = false;
+            if (!firstInvalid) firstInvalid = input;
+        } else {
+            input.style.borderColor = '#ddd';
         }
     });
 
@@ -2185,6 +2206,7 @@ function validateStep(step) {
             firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
     }
+
     return valid;
 }
 
