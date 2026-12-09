@@ -2257,7 +2257,10 @@ function getFormData() {
             if (!Array.isArray(data[el.name])) {
                 data[el.name] = [];
             }
-            if (el.value.trim() !== '') {
+            const preservarVazio =
+                /^(other_employer_|prev_employer_|edu_)/.test(el.name);
+
+            if (preservarVazio || el.value.trim() !== '') {
                 data[el.name].push(el.value);
             }
             return;
