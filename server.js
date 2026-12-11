@@ -18,7 +18,7 @@ const cron = require('node-cron');
 const multer = require('multer');
 const auth = require('./middleware/auth');
 const app = express();
-const resend = new Resend(process.env.RESEND_API_KEY || '');
+const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : { emails: { send: async () => { console.log('📧 E-mail desativado (sem RESEND_API_KEY): envio ignorado'); return { data: null, error: null }; } } };
 const PORT = process.env.PORT || 10000;
 const LINK_PORTAL = 'https://app.getvisa.com.br/meu-processo';
 const userTimeouts = new Map(); // 🆕 Controle de Debounce
@@ -265,6 +265,19 @@ async function proximoSufixoFamiliar(telefoneBase) {
         if (m[1] !== base) continue;
         const n = parseInt(m[2], 10);
         if (!isNaN(n) && n > maior) maior = n;
+    }
+
+    // Também considera sufixos já gravados na coluna telefone
+    const { data: dataTel, error: errorTel } = await supabase
+        .from('clientes')
+        .select('telefone')
+        .like('telefone', `${base}-%`);
+    if (errorTel) throw errorTel;
+    for (const row of (dataTel || [])) {
+        const m2 = String(row.telefone || '').match(/^(\d+)-(\d+)$/);
+        if (!m2 || m2[1] !== base) continue;
+        const n2 = parseInt(m2[2], 10);
+        if (!isNaN(n2) && n2 > maior) maior = n2;
     }
 
     return String(maior + 1).padStart(2, '0');
@@ -3969,19 +3982,65 @@ app.post('/api/submit-ds160', async (req, res) => {
         if (!nomeValido || !emailValido || !telefoneValido) {
             return res.status(400).json({ success: false, message: 'Nome, email e telefone são obrigatórios.' });
         }
-                const cleanPhone = limparTelefone(telefoneValido);
+        // Proponente sem telefone próprio (só modo familiar): (00) 0000-0000
+        const digitosTel = String(telefoneValido).replace(/\D/g, '');
+        const semTelefoneProprio = digitosTel.length > 0 && /^0+$/.test(digitosTel);
+        let cleanPhone;
+        if (semTelefoneProprio) {
+            const modoReq = String(formData.modo || 'unico').trim().toLowerCase();
+            if (modoReq !== 'familiar' || !formData.telefone_titular) {
+                return res.status(400).json({ success: false, message: 'Telefone inválido. O telefone (00) 0000-0000 só é aceito no preenchimento familiar.' });
+            }
+            const telTitularReq = limparTelefone(formData.telefone_titular);
+            const { data: titularReq } = telTitularReq
+                ? await supabase.from('clientes').select('id').eq('telefone', telTitularReq).maybeSingle()
+                : { data: null };
+            if (!titularReq) {
+                return res.status(400).json({ success: false, message: 'Titular não encontrado. Verifique o telefone do titular.' });
+            }
+            cleanPhone = telTitularReq; // confirmações vão para o titular
+        } else {
+            cleanPhone = limparTelefone(telefoneValido);
+        }
         if (!cleanPhone) return res.status(400).json({ success: false, message: 'Número de telefone inválido.' });
+
+        // Validação de ocupação/educação/emprego (segunda barreira, além do frontend)
+        const campoVazio = (v) => v === undefined || v === null || String(v).trim() === '';
+        const listaPreenchida = (v) => (Array.isArray(v) ? v : (v === undefined ? [] : [v])).some(x => !campoVazio(x));
+        const errosObrig = [];
+        const ocupacaoForm = formData['radio-occupation'];
+        if (campoVazio(ocupacaoForm)) errosObrig.push('Ocupação atual');
+        if (['Profissional', 'Estudante'].includes(ocupacaoForm) && campoVazio(formData.employer_name)) {
+            errosObrig.push('Nome do empregador/instituição');
+        }
+        if (!['YES', 'NO'].includes(String(formData['radio-education'] || '').trim())) {
+            errosObrig.push('Resposta sobre histórico acadêmico');
+        }
+        if (formData['radio-education'] === 'YES' && !listaPreenchida(formData['edu_institution[]'])) {
+            errosObrig.push('Instituição de ensino');
+        }
+        if (formData['radio-prev-employment'] === 'YES' && !listaPreenchida(formData['prev_employer_name[]'])) {
+            errosObrig.push('Emprego anterior');
+        }
+        if (errosObrig.length) {
+            return res.status(400).json({ success: false, message: 'Campos obrigatórios ausentes: ' + errosObrig.join(', ') });
+        }
 
         const BLOQUEAR_REENVIO = process.env.BLOCK_DS160_RESUBMIT === 'true';
 
         // ============================================================
         // 1. VERIFICA SE CLIENTE JÁ EXISTE (SEM upsert — só SELECT)
         // ============================================================
-        const { data: clienteExistente } = await supabase
-            .from('clientes')
-            .select('id, telefone')
-            .eq('telefone', cleanPhone)
-            .maybeSingle();
+        // Dependente sem telefone próprio é sempre cadastro novo (não consulta duplicidade)
+        let clienteExistente = null;
+        if (!semTelefoneProprio) {
+            const { data: clienteBusca } = await supabase
+                .from('clientes')
+                .select('id, telefone, tipo_contato')
+                .eq('telefone', cleanPhone)
+                .maybeSingle();
+            clienteExistente = clienteBusca;
+        }
 
         // ============================================================
         // 2. VERIFICA SE JÁ EXISTE FORMULÁRIO DS-160
@@ -4098,7 +4157,134 @@ app.post('/api/submit-ds160', async (req, res) => {
             });
         }
 
-                // ============================================================
+const ocupacao = String(formData['radio-occupation'] || '').trim();
+        const ocupacoesValidas = new Set([
+            'Profissional',
+            'Estudante',
+            'Aposentado',
+            'Dona de Casa'
+        ]);
+
+        if (!ocupacoesValidas.has(ocupacao)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Selecione uma ocupação principal válida.'
+            });
+        }
+
+        if (['Profissional', 'Estudante'].includes(ocupacao)) {
+            const camposObrigatoriosTrabalho = [
+                'employer_name',
+                'employer_address',
+                'employer_city',
+                'employer_state',
+                'employer_zip',
+                'employer_country',
+                'employer_phone',
+                'employer_start',
+                'employer_income',
+                'employer_duties'
+            ];
+
+            const camposAusentes = camposObrigatoriosTrabalho.filter(function(campo) {
+                return !String(formData[campo] || '').trim();
+            });
+
+            if (camposAusentes.length > 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Preencha todos os campos obrigatórios de trabalho ou estudo.',
+                    campos_ausentes: camposAusentes
+                });
+            }
+        }
+
+                const gruposRepetiveis = [
+            {
+                ativo: formData['radio-other-occupations'] === 'one',
+                campos: [
+                    'other_employer_name[]',
+                    'other_employer_address[]',
+                    'other_employer_city[]',
+                    'other_employer_state[]',
+                    'other_employer_zip[]',
+                    'other_employer_phone[]',
+                    'other_employer_start[]',
+                    'other_employer_income[]',
+                    'other_employer_duties[]'
+                ]
+            },
+            {
+                ativo: formData['radio-prev-employment'] === 'YES',
+                campos: [
+                    'prev_employer_name[]',
+                    'prev_employer_address[]',
+                    'prev_employer_city[]',
+                    'prev_employer_state[]',
+                    'prev_employer_zip[]',
+                    'prev_employer_phone[]',
+                    'prev_employer_job[]',
+                    'prev_employer_supervisor[]',
+                    'prev_employer_start[]',
+                    'prev_employer_end[]',
+                    'prev_employer_duties[]'
+                ]
+            },
+            {
+                ativo: formData['radio-education'] === 'YES',
+                campos: [
+                    'edu_institution[]',
+                    'edu_address[]',
+                    'edu_city[]',
+                    'edu_state[]',
+                    'edu_course[]',
+                    'edu_start[]',
+                    'edu_end[]'
+                ]
+            }
+        ];
+
+        for (const grupo of gruposRepetiveis) {
+            if (!grupo.ativo) continue;
+
+            const valoresPorCampo = grupo.campos.map(function(campo) {
+                const valor = formData[campo];
+
+                if (Array.isArray(valor)) return valor;
+                if (valor === undefined || valor === null) return [];
+                return [valor];
+            });
+
+            const totalItens = Math.max(
+                ...valoresPorCampo.map(function(valores) {
+                    return valores.length;
+                }),
+                0
+            );
+
+            const camposAusentes = [];
+
+            for (let indice = 0; indice < totalItens; indice++) {
+                grupo.campos.forEach(function(campo, indiceCampo) {
+                    const valor = valoresPorCampo[indiceCampo][indice];
+
+                    if (!String(valor || '').trim()) {
+                        camposAusentes.push(`${campo}[${indice}]`);
+                    }
+                });
+            }
+
+            if (totalItens === 0 || camposAusentes.length > 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Preencha todos os campos obrigatórios dos blocos selecionados de trabalho e educação.',
+                    campos_ausentes: camposAusentes
+                });
+            }
+        }
+        const modo = String(formData.modo || 'unico').trim().toLowerCase();
+
+        // ============================================================
         // 4. FLUXO NORMAL (primeira vez OU bloqueio desligado)
         //    Aqui SIM faz upsert em clientes
         // ============================================================
@@ -4107,7 +4293,7 @@ app.post('/api/submit-ds160', async (req, res) => {
         let clienteTitularId = null;
         let telefoneFinal = cleanPhone; // O telefone que vai pro banco
 
-        if (formData.modo === 'familiar' && formData.telefone_titular) {
+        if (modo === 'familiar' && formData.telefone_titular) {
             // O frontend mandou o telefone do pai/mãe
             const telefoneTitular = limparTelefone(formData.telefone_titular);
 
@@ -4160,21 +4346,46 @@ app.post('/api/submit-ds160', async (req, res) => {
         }
         console.log('✅ Cliente salvo:', clienteData);
 
-        // 4.1. Cria/atualiza form_ds160 (só se NÃO foi bloqueado)
-        if (formExistente) {
-            await supabase.from('form_ds160')
-                .update({ dados_formulario: formData, status: 'rascunho', updated_at: new Date().toISOString() })
-                .eq('id', formExistente.id);
-        } else {
-            await supabase.from('form_ds160')
-                .insert({
-                    cliente_id: clienteData.id,
-                    id_cliente: clienteData.id,  // mantém por compatibilidade
-                    dados_formulario: formData,
-                    status: 'rascunho',
-                    created_at: new Date().toISOString(),
-                    updated_at: new Date().toISOString()
-                });
+        // 4.1. Cria/atualiza form_ds160 e verifica a gravação
+        let formSaveError = null;
+        try {
+            if (formExistente) {
+                const { error } = await supabase
+                    .from('form_ds160')
+                    .update({
+                        dados_formulario: formData,
+                        status: 'rascunho',
+                        updated_at: new Date().toISOString()
+                    })
+                    .eq('id', formExistente.id)
+                    .select('id')
+                    .single();
+                formSaveError = error;
+            } else {
+                const { error } = await supabase
+                    .from('form_ds160')
+                    .insert({
+                        cliente_id: clienteData.id,
+                        id_cliente: clienteData.id,
+                        dados_formulario: formData,
+                        status: 'rascunho',
+                        created_at: new Date().toISOString(),
+                        updated_at: new Date().toISOString()
+                    })
+                    .select('id')
+                    .single();
+                formSaveError = error;
+            }
+        } catch (err) {
+            formSaveError = err;
+        }
+
+        if (formSaveError) {
+            console.error('❌ Erro ao salvar form_ds160:', formSaveError.message || formSaveError);
+            return res.status(500).json({
+                success: false,
+                message: 'Erro ao salvar formulário DS-160.'
+            });
         }
 
             try {
