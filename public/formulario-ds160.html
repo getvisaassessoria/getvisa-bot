@@ -330,6 +330,7 @@
             <div class="field">
                 <label>📱 Telefone (WhatsApp) <span class="required">*</span></label>
                 <input type="tel" id="phone-step1" class="phone-mask" placeholder="(21) 99999-9999" required>
+                <small id="dica-telefone-familiar" style="display:none;margin-top:6px;color:#0d6efd;">Se o proponente não tiver telefone próprio, informe (00) 0000-0000.</small>
                 <small style="color:#666;font-size:12px;display:block;margin-top:5px;">
                     Informe o telefone que usaremos para contato. Se você já enviou um DS-160 conosco, avisaremos aqui mesmo.
                 </small>
@@ -1389,8 +1390,8 @@
             <div class="field">
                 <label>Você frequentou alguma instituição de ensino de nível médio, técnico ou superior? <span class="required">*</span></label>
                 <div class="radio-group">
-                    <label><input type="radio" name="radio-education" class="conditional-trigger" data-target="education" value="YES"> Sim</label>
-                    <label><input type="radio" name="radio-education" value="NO" checked> Não</label>
+                    <label><input type="radio" name="radio-education" class="conditional-trigger" data-target="education" value="YES" required> Sim</label>
+                    <label><input type="radio" name="radio-education" value="NO"> Não</label>
                 </div>
             </div>
 
@@ -1689,6 +1690,8 @@ function avancarStep0() {
         }
     }
 
+    const dicaTel = document.getElementById('dica-telefone-familiar');
+    if (dicaTel) dicaTel.style.display = (modo === 'familiar') ? 'block' : 'none';
     nextStep(1);
 }
 const totalSteps = 12;
@@ -2041,6 +2044,19 @@ async function avancarStep1() {
         return;
     }
 
+    // Telefone (00) 0000-0000: só no modo familiar, sem consultar o banco
+    if (/^0+$/.test(phoneInput.value.replace(/\D/g, ''))) {
+        const modoAtual = document.getElementById('input-modo')?.value || 'unico';
+        if (modoAtual !== 'familiar') {
+            phoneInput.style.borderColor = '#dc3545';
+            showAlert('⚠️ Informe um telefone válido. (00) 0000-0000 só é aceito no preenchimento familiar.', 'error');
+            phoneInput.focus();
+            return;
+        }
+        nextStep(2);
+        return;
+    }
+
     // Loading
     const originalText = btn.textContent;
     btn.disabled = true;
@@ -2158,23 +2174,44 @@ function showStep(step) {
 function validateStep(step) {
     var section = document.querySelector('.form-section[data-step="' + step + '"]');
     if (!section) return true;
-    
-    // Buscar apenas campos obrigatórios que estão VISÍVEIS
-    var allInputs = section.querySelectorAll('input, select, textarea');
+
     var valid = true;
     var firstInvalid = null;
+    var radioGroups = new Set();
 
-    allInputs.forEach(function(input) {
-        // Verificar se o input está visível e tem required
-        if (input.hasAttribute('required') && input.offsetParent !== null && input.type !== 'hidden') {
-            var value = input.value.trim();
-            if (value === '' || value === null) {
-                input.style.borderColor = '#dc3545';
+    section.querySelectorAll('input, select, textarea').forEach(function(input) {
+        if (!input.hasAttribute('required') ||
+            input.offsetParent === null ||
+            input.type === 'hidden') {
+            return;
+        }
+
+        if (input.type === 'radio') {
+            if (radioGroups.has(input.name)) return;
+            radioGroups.add(input.name);
+
+            var radios = section.querySelectorAll('input[type="radio"]');
+            var marcado = Array.from(radios).some(function(radio) {
+                return radio.name === input.name && radio.checked;
+            });
+
+            var grupo = input.closest('.radio-group');
+            if (!marcado) {
                 valid = false;
+                if (grupo) grupo.style.outline = '2px solid #dc3545';
                 if (!firstInvalid) firstInvalid = input;
-            } else {
-                input.style.borderColor = '#ddd';
+            } else if (grupo) {
+                grupo.style.outline = '';
             }
+            return;
+        }
+
+        if (input.value.trim() === '') {
+            input.style.borderColor = '#dc3545';
+            valid = false;
+            if (!firstInvalid) firstInvalid = input;
+        } else {
+            input.style.borderColor = '#ddd';
         }
     });
 
@@ -2185,6 +2222,7 @@ function validateStep(step) {
             firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
     }
+
     return valid;
 }
 
@@ -2235,7 +2273,10 @@ function getFormData() {
             if (!Array.isArray(data[el.name])) {
                 data[el.name] = [];
             }
-            if (el.value.trim() !== '') {
+            const preservarVazio =
+                /^(other_employer_|prev_employer_|edu_)/.test(el.name);
+
+            if (preservarVazio || el.value.trim() !== '') {
                 data[el.name].push(el.value);
             }
             return;
