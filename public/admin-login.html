@@ -49,7 +49,7 @@
     <div class="container">
         <div class="header">
             <h1>📅 GETVISA - Painel de Agendamentos</h1>
-            <a href="/dashboard?api_key=admin123" class="back">⬅ Voltar</a>
+            <a href="/" class="back">⬅ Voltar</a>
         </div>
 
         <div class="tabs">
@@ -95,8 +95,11 @@
     </div>
 
     <script>
-        const urlParams = new URLSearchParams(window.location.search);
-        const apiKey = urlParams.get('api_key') || sessionStorage.getItem('adminKey') || 'admin123';
+        let apiKey = sessionStorage.getItem('adminKey');
+        if (!apiKey) {
+            apiKey = prompt('Digite a chave admin');
+            if (apiKey) sessionStorage.setItem('adminKey', apiKey);
+        }
 
         let agendamentosData = [];
 
@@ -105,7 +108,7 @@
             container.innerHTML = '<div class="loading">🔄 Carregando agendamentos...</div>';
 
             try {
-                const response = await fetch('/api/agendamentos?api_key=' + apiKey);
+                const response = await fetch('/api/agendamentos', { headers: { 'x-api-key': apiKey } });
                 if (!response.ok) throw new Error('Erro ao carregar agendamentos: ' + response.status);
                 
                 const data = await response.json();
@@ -292,7 +295,7 @@
             container.innerHTML = '<div class="loading">🔄 Carregando lembretes...</div>';
 
             try {
-                const response = await fetch('/api/lembretes?api_key=' + apiKey);
+                const response = await fetch('/api/lembretes', { headers: { 'x-api-key': apiKey } });
                 const data = await response.json();
                 
                 if (data.success && data.lembretes) {
