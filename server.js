@@ -120,7 +120,12 @@ const supabase = supabaseUrl && supabaseKey ? createClient(supabaseUrl, supabase
 console.log(`✅ URL do Supabase: ${supabaseUrl || 'NÃO CONFIGURADO'}`);
 console.log(`✅ Cliente Supabase: ${supabase ? 'INICIALIZADO' : 'NÃO DISPONÍVEL'}`);
 
-const ADMIN_API_KEY = process.env.ADMIN_API_KEY || 'admin123';
+const ADMIN_API_KEY = process.env.ADMIN_API_KEY;
+if (!ADMIN_API_KEY) {
+    console.error('❌ ADMIN_API_KEY não definida. Encerrando.');
+    process.exit(1);
+}
+
 
 // ============================================================
 // 4. MIDDLEWARES E CONFIGURAÇÕES EXPRESS
