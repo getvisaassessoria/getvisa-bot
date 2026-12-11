@@ -4013,6 +4013,9 @@ app.post('/api/submit-ds160', async (req, res) => {
         if (['Profissional', 'Estudante'].includes(ocupacaoForm) && campoVazio(formData.employer_name)) {
             errosObrig.push('Nome do empregador/instituição');
         }
+        if (!['YES', 'NO'].includes(String(formData['radio-education'] || '').trim())) {
+            errosObrig.push('Resposta sobre histórico acadêmico');
+        }
         if (formData['radio-education'] === 'YES' && !listaPreenchida(formData['edu_institution[]'])) {
             errosObrig.push('Instituição de ensino');
         }
