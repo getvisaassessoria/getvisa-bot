@@ -413,9 +413,15 @@
                     : '-';
                 const concluido = Boolean(agendamento.concluido);
                 const aprovacao = agendamento.status_aprovacao || 'aprovado';
-                const classeAprovacao = aprovacao === 'pendente' ? 'pendente' : (aprovacao === 'rejeitado' ? 'rejeitado' : 'aprovado');
-                const textoAprovacao = aprovacao === 'pendente' ? '⏳ Aguardando aprovação' : (aprovacao === 'rejeitado' ? '❌ Rejeitado' : '✅ Aprovado');
-                const textoRealizacao = concluido ? '✅ Treinamento concluído' : 'Ainda não realizado';
+                const classeAprovacao = aprovacao === 'pendente'
+                    ? 'pendente'
+                    : (aprovacao === 'rejeitado' ? 'rejeitado' : 'aprovado');
+                const textoAprovacao = aprovacao === 'pendente'
+                    ? '⏳ Aguardando aprovação'
+                    : (aprovacao === 'rejeitado' ? '❌ Rejeitado' : '✅ Aprovado');
+                const textoRealizacao = concluido
+                    ? '✅ Treinamento concluído'
+                    : 'Ainda não realizado';
                 const acoesAprovacao = aprovacao === 'pendente' && atividade === 'Treinamento'
                     ? `<button type="button" class="aprovar" data-aprovacao-id="${escaparHtml(agendamento.id)}" data-decisao="aprovado">Aprovar</button><button type="button" class="rejeitar" data-aprovacao-id="${escaparHtml(agendamento.id)}" data-decisao="rejeitado">Rejeitar</button>`
                     : '';
@@ -468,21 +474,42 @@
         }
 
         async function decidirAprovacao(id, decisao, botao) {
-            if (decisao === 'rejeitado' && !confirm('Confirma rejeitar esta solicitação de treinamento?')) return;
+            if (
+                decisao === 'rejeitado' &&
+                !confirm('Confirma rejeitar esta solicitação de treinamento?')
+            ) {
+                return;
+            }
+
             botao.disabled = true;
+
             try {
-                const response = await fetch(`/api/admin/agendamentos/${encodeURIComponent(id)}/aprovacao`, {
-                    method: 'PATCH',
-                    credentials: 'include',
-                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                    body: JSON.stringify({ status_aprovacao: decisao })
-                });
+                const response = await fetch(
+                    `/api/admin/agendamentos/${encodeURIComponent(id)}/aprovacao`,
+                    {
+                        method: 'PATCH',
+                        credentials: 'include',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json'
+                        },
+                        body: JSON.stringify({ status_aprovacao: decisao })
+                    }
+                );
+
                 if (response.status === 401) {
                     window.location.replace('/login');
                     return;
                 }
+
                 const result = await response.json();
-                if (!response.ok || !result.success) throw new Error(result.message || 'Não foi possível analisar o pedido.');
+
+                if (!response.ok || !result.success) {
+                    throw new Error(
+                        result.message || 'Não foi possível analisar o pedido.'
+                    );
+                }
+
                 alert(result.message);
                 await carregarAgendamentos();
             } catch (error) {
@@ -503,6 +530,7 @@
         function enviarWhatsApp(agendamento) {
             const telefone = String(agendamento.clientes?.telefone ?? '')
                 .replace(/\D/g, '');
+
             if (!telefone) {
                 alert('Este agendamento não possui um telefone válido.');
                 return;
@@ -537,7 +565,16 @@
             }
 
             const linhas = [
-                ['Cliente', 'Telefone', 'Atividade', 'Data', 'Hora', 'Local', 'Aprovação', 'Realização']
+                [
+                    'Cliente',
+                    'Telefone',
+                    'Atividade',
+                    'Data',
+                    'Hora',
+                    'Local',
+                    'Aprovação',
+                    'Realização'
+                ]
             ];
 
             agendamentosVisiveis.forEach(agendamento => {
@@ -556,7 +593,11 @@
                     data,
                     hora,
                     agendamento.local_agendamento || '-',
-                    ({ pendente: 'Aguardando aprovação', aprovado: 'Aprovado', rejeitado: 'Rejeitado' })[agendamento.status_aprovacao || 'aprovado'],
+                    ({
+                        pendente: 'Aguardando aprovação',
+                        aprovado: 'Aprovado',
+                        rejeitado: 'Rejeitado'
+                    })[agendamento.status_aprovacao || 'aprovado'],
                     agendamento.concluido ? 'Concluído' : 'Não realizado'
                 ]);
             });
@@ -587,7 +628,11 @@
             try {
                 const data = await requisicaoJson('/api/lembretes');
 
-                if (!data.success || !Array.isArray(data.lembretes) || !data.lembretes.length) {
+                if (
+                    !data.success ||
+                    !Array.isArray(data.lembretes) ||
+                    !data.lembretes.length
+                ) {
                     container.innerHTML =
                         '<div class="no-data">📭 Nenhum lembrete encontrado.</div>';
                     return;
@@ -648,7 +693,7 @@
             }
         }
 
-        document.getElementById('tabAgendamentos').addEventListener('click', event => {
+        document.getElementById('tabAgendamentos').addEventListener('click', () => {
             document.getElementById('tabAgendamentos').classList.add('active');
             document.getElementById('tabLembretes').classList.remove('active');
             document.getElementById('stats').style.display = '';
@@ -656,7 +701,7 @@
             carregarAgendamentos();
         });
 
-        document.getElementById('tabLembretes').addEventListener('click', event => {
+        document.getElementById('tabLembretes').addEventListener('click', () => {
             document.getElementById('tabLembretes').classList.add('active');
             document.getElementById('tabAgendamentos').classList.remove('active');
             document.getElementById('stats').style.display = 'none';
@@ -674,14 +719,22 @@
 
         document.getElementById('tableContainer').addEventListener('click', event => {
             const botaoDecisao = event.target.closest('[data-aprovacao-id]');
+
             if (botaoDecisao) {
-                decidirAprovacao(botaoDecisao.dataset.aprovacaoId, botaoDecisao.dataset.decisao, botaoDecisao);
+                decidirAprovacao(
+                    botaoDecisao.dataset.aprovacaoId,
+                    botaoDecisao.dataset.decisao,
+                    botaoDecisao
+                );
                 return;
             }
+
             const botao = event.target.closest('[data-whatsapp-index]');
             if (!botao) return;
+
             const indice = Number(botao.dataset.whatsappIndex);
             const agendamento = agendamentosVisiveis[indice];
+
             if (agendamento) enviarWhatsApp(agendamento);
         });
 
