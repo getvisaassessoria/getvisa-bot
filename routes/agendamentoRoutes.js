@@ -8,19 +8,12 @@ const fs = require('fs');
 const supabase = require('../config/supabase');
 const agendamentoService = require('../services/agendamentoService');
 const lembretesService = require('../services/lembretes.service');
+const auth = require('../middleware/auth');
+
 console.log('🚀 agendamentoRoutes.js CARREGADO (INÍCIO)');
-// ============================================================
-// MIDDLEWARE DE AUTENTICAÇÃO
-// ============================================================
-const verificarApiKey = (req, res, next) => {
-    const apiKey = req.headers['x-api-key'] || req.query.api_key;
-    const adminKey = process.env.ADMIN_API_KEY || 'admin123';
-    
-    if (apiKey !== adminKey) {
-        console.log('⚠️ Acesso sem API Key - permitido em modo dev');
-    }
-    next();
-};
+
+// Usa o middleware central de autenticação.
+const verificarApiKey = auth.verificarApiKey;
 
 // ============================================================
 // CONFIGURAÇÃO DE UPLOAD DE PDF (para vincular a agendamentos)
@@ -224,9 +217,7 @@ router.patch('/:id/concluir', verificarApiKey, async (req, res) => {
 // 📤 UPLOAD DE PDF PARA EXTRAIR AGENDAMENTOS (CRIAÇÃO EM MASSA)
 // ============================================================
 
-router.get('/teste', (req, res) => {
-    res.json({ success: true, message: 'Rota de teste funcionando!' });
-});
+
 console.log('🔧 Definindo rota /upload-pdf...');
 
 

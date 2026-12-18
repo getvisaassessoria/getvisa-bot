@@ -88,8 +88,7 @@
                 const data = await response.json();
 
                 if (data.success) {
-                    sessionStorage.setItem('adminKey', 'admin123');
-                    window.location.href = '/dashboard?api_key=admin123';
+                    window.location.replace('/dashboard');
                 } else {
                     erro.textContent = '❌ ' + (data.message || 'Chave inválida. Tente novamente.');
                     erro.style.display = 'block';

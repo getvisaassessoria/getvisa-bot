@@ -183,7 +183,7 @@
     <div class="header">
         <h1>⚠️ Reenvios DS-160 Pendentes</h1>
         <div class="acoes">
-            <a href="/dashboard?api_key=admin123">← Voltar ao Dashboard</a>
+            <a href="/dashboard">← Voltar ao Dashboard</a>
         </div>
     </div>
 
@@ -215,11 +215,10 @@
     <script>
         let reenviosAtuais = [];
         let reenvioEmTratamento = null;
-        const API_KEY = new URLSearchParams(window.location.search).get('api_key') || 'admin123';
 
         async function carregarReenvios() {
             try {
-                const resp = await fetch(`/api/admin/reenvios-pendentes?api_key=${API_KEY}`);
+                const resp = await fetch(`/api/admin/reenvios-pendentes`);
                 const data = await resp.json();
 
                 if (!data.success) {
@@ -386,7 +385,7 @@
             btn.textContent = 'Salvando...';
 
             try {
-                const resp = await fetch(`/api/admin/reenvios/${reenvioEmTratamento}/tratar?api_key=${API_KEY}`, {
+                const resp = await fetch(`/api/admin/reenvios/${reenvioEmTratamento}/tratar`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ observacao })

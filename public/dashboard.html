@@ -119,13 +119,13 @@
             </div>
         </div>
         <div class="cards">
-            <a href="/agendamentos?api_key=admin123" class="card">
+            <a href="/agendamentos" class="card">
                 <span class="icon">📅</span>
                 <h3>Agendamentos</h3>
                 <p>Gerencie todos os agendamentos</p>
                 <span class="badge">Ativo</span>
             </a>
-            <a href="/painel?api_key=admin123" class="card">
+            <a href="/painel" class="card">
                 <span class="icon">👥</span>
                 <h3>Clientes</h3>
                 <p>Visualize e gerencie clientes</p>
@@ -153,17 +153,16 @@
         <div class="footer">GetVisa Assessoria - Sistema de Gestão v2.0</div>
     </div>
     <script>
-        const API_KEY = 'admin123';
         async function carregarEstatisticas() {
             try {
-                const respClientes = await fetch('/api/clientes/listar?api_key=' + API_KEY);
+                const respClientes = await fetch('/api/clientes/listar');
                 const dataClientes = await respClientes.json();
                 document.getElementById('totalClientes').textContent = dataClientes.clientes?.length || 0;
-                const respAgendamentos = await fetch('/api/agendamentos?api_key=' + API_KEY);
+                const respAgendamentos = await fetch('/api/agendamentos');
                 const dataAgendamentos = await respAgendamentos.json();
                 document.getElementById('totalAgendamentos').textContent = dataAgendamentos.agendamentos?.length || 0;
                 try {
-                    const respFormularios = await fetch('/api/formularios/ds160/count?api_key=' + API_KEY);
+                    const respFormularios = await fetch('/api/formularios/ds160/count');
                     const dataFormularios = await respFormularios.json();
                     document.getElementById('totalFormularios').textContent = dataFormularios.count || 0;
                 } catch (error) {
@@ -177,7 +176,6 @@
         async function sair() {
             if (confirm('Deseja realmente sair?')) {
                 try { await fetch('/api/admin/logout', { method: 'POST' }); } catch (e) {}
-                sessionStorage.removeItem('adminKey');
                 window.location.href = '/login';
             }
         }

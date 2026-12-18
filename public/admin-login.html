@@ -6,74 +6,231 @@
     <title>GETVISA - Painel de Agendamentos</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f0f2f5; padding: 20px; }
-        .container { max-width: 1400px; margin: 0 auto; background: white; border-radius: 12px; padding: 30px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
-        .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 10px; }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #f0f2f5;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 12px;
+            padding: 30px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
         .header h1 { color: #003366; font-size: 24px; }
-        .header .back { color: #003366; text-decoration: none; padding: 8px 16px; border: 1px solid #003366; border-radius: 5px; }
+
+        .header .back {
+            color: #003366;
+            text-decoration: none;
+            padding: 8px 16px;
+            border: 1px solid #003366;
+            border-radius: 5px;
+        }
+
         .header .back:hover { background: #003366; color: white; }
-        .tabs { display: flex; gap: 10px; margin-bottom: 20px; }
-        .tabs button { padding: 10px 20px; border: none; border-radius: 5px; cursor: pointer; font-weight: 600; background: #e9ecef; color: #333; }
+
+        .tabs {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+
+        .tabs button {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: 600;
+            background: #e9ecef;
+            color: #333;
+        }
+
         .tabs button.active { background: #003366; color: white; }
-        .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 15px; margin-bottom: 20px; }
-        .stats .stat { background: #f8f9fa; padding: 15px; border-radius: 8px; text-align: center; }
-        .stats .stat .number { font-size: 28px; font-weight: bold; color: #003366; }
+
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+
+        .stats .stat {
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+        }
+
+        .stats .stat .number {
+            font-size: 28px;
+            font-weight: bold;
+            color: #003366;
+        }
+
         .stats .stat .label { color: #666; font-size: 12px; }
-        
-        /* 🆕 BARRA DE FILTROS ATUALIZADA */
-        .filters { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; background: #f8f9fa; padding: 15px; border-radius: 8px; align-items: center; }
-        .filters input, .filters select { padding: 8px 12px; border: 1px solid #ddd; border-radius: 5px; font-size: 14px; }
+
+        .filters {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 8px;
+            align-items: center;
+        }
+
+        .filters input,
+        .filters select {
+            padding: 8px 12px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+
         .filters input[type="text"] { flex: 1; min-width: 180px; }
         .filters input[type="date"] { min-width: 150px; }
-        .filters button { padding: 8px 16px; border: none; border-radius: 5px; background: #003366; color: white; cursor: pointer; font-weight: 600; }
+
+        .filters button {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 5px;
+            background: #003366;
+            color: white;
+            cursor: pointer;
+            font-weight: 600;
+        }
+
         .filters button:hover { background: #1a5276; }
+
         .filters button.btn-clear { background: #ccc; color: #333; }
         .filters button.btn-clear:hover { background: #bbb; }
 
-        table { width: 100%; border-collapse: collapse; font-size: 14px; }
-        table th { background: #003366; color: white; padding: 12px; text-align: left; }
-        table td { padding: 10px 12px; border-bottom: 1px solid #eee; }
+        .table-wrap { overflow-x: auto; }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 14px;
+        }
+
+        table th {
+            background: #003366;
+            color: white;
+            padding: 12px;
+            text-align: left;
+        }
+
+        table td {
+            padding: 10px 12px;
+            border-bottom: 1px solid #eee;
+        }
+
         table tr:hover { background: #f8f9fa; }
-        .status { padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; }
+
+        .status {
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
         .status.pendente { background: #ffc107; color: #333; }
         .status.concluido { background: #28a745; color: white; }
-        .actions button { padding: 4px 10px; border: none; border-radius: 4px; cursor: pointer; font-size: 12px; margin: 2px; }
+        .status.aprovado { background: #d1e7dd; color: #0f5132; }
+        .status.rejeitado { background: #f8d7da; color: #842029; }
+        .actions .aprovar { background: #198754; color: white; }
+        .actions .rejeitar { background: #dc3545; color: white; }
+        .actions button:disabled { opacity: .6; cursor: wait; }
+
+        .actions button {
+            padding: 4px 10px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+            margin: 2px;
+        }
+
         .actions .whatsapp { background: #25d366; color: white; }
-        .actions .pdf { background: #dc3545; color: white; }
-        .loading { text-align: center; padding: 40px; color: #999; }
-        .no-data { text-align: center; padding: 40px; color: #999; }
-        @media (max-width: 600px) { .container { padding: 15px; } table { font-size: 12px; } table th, table td { padding: 6px 8px; } .stats { grid-template-columns: 1fr 1fr; } .filters input[type="text"] { flex: 100%; } }
+
+        .loading,
+        .no-data {
+            text-align: center;
+            padding: 40px;
+            color: #999;
+        }
+
+        @media (max-width: 600px) {
+            .container { padding: 15px; }
+            table { font-size: 12px; }
+            table th, table td { padding: 6px 8px; }
+            .stats { grid-template-columns: 1fr 1fr; }
+            .filters input[type="text"] { flex: 100%; }
+        }
     </style>
 </head>
 <body>
     <div class="container">
         <div class="header">
             <h1>📅 GETVISA - Painel de Agendamentos</h1>
-            <a href="/" class="back">⬅ Voltar</a>
+            <a href="/dashboard" class="back">⬅ Voltar</a>
         </div>
 
         <div class="tabs">
-            <button class="active" onclick="carregarAgendamentos()">Agendamentos</button>
-            <button onclick="carregarLembretes()">Lembretes</button>
+            <button type="button" class="active" id="tabAgendamentos">
+                Agendamentos
+            </button>
+            <button type="button" id="tabLembretes">
+                Lembretes
+            </button>
         </div>
 
         <div class="stats" id="stats">
-            <div class="stat"><div class="number" id="total">-</div><div class="label">Total Filtrado</div></div>
-            <div class="stat"><div class="number" id="concluidos">-</div><div class="label">Concluídos</div></div>
-            <div class="stat"><div class="number" id="pendentes">-</div><div class="label">Pendentes</div></div>
+            <div class="stat">
+                <div class="number" id="total">-</div>
+                <div class="label">Total Filtrado</div>
+            </div>
+            <div class="stat">
+                <div class="number" id="concluidos">-</div>
+                <div class="label">Concluídos</div>
+            </div>
+            <div class="stat">
+                <div class="number" id="pendentes">-</div>
+                <div class="label">Não concluídos</div>
+            </div>
         </div>
 
-        <!-- 🆕 FILTROS (Nome, Atividade, Local e Data) -->
-        <div class="filters">
-            <input type="text" id="searchInput" placeholder="Buscar cliente ou telefone..." onkeyup="filtrarTabela()">
-            
-            <select id="statusFilter" onchange="filtrarTabela()">
+        <div class="filters" id="filters">
+            <input
+                type="text"
+                id="searchInput"
+                placeholder="Buscar cliente ou telefone..."
+                aria-label="Buscar cliente ou telefone"
+            >
+
+            <select id="statusFilter" aria-label="Filtrar por atividade">
                 <option value="">Todas as atividades</option>
                 <option value="CASV">CASV</option>
                 <option value="Entrevista">Entrevista</option>
             </select>
 
-            <select id="localFilter" onchange="filtrarTabela()">
+            <select id="localFilter" aria-label="Filtrar por local">
                 <option value="">Todos os locais</option>
                 <option value="Rio">Rio de Janeiro (RJ)</option>
                 <option value="Paulo">São Paulo (SP)</option>
@@ -81,101 +238,142 @@
                 <option value="Recife">Recife (PE)</option>
                 <option value="Porto">Porto Alegre (RS)</option>
             </select>
-            
-            <input type="date" id="dateFilter" onchange="filtrarTabela()">
-            
-            <button onclick="limparFiltros()" class="btn-clear">Limpar</button>
-            <button onclick="carregarAgendamentos()">🔄 Atualizar</button>
-            <button onclick="exportarCSV()">📥 Exportar CSV</button>
+
+            <input
+                type="date"
+                id="dateFilter"
+                aria-label="Filtrar por data"
+            >
+
+            <button type="button" id="btnLimpar" class="btn-clear">Limpar</button>
+            <button type="button" id="btnAtualizar">🔄 Atualizar</button>
+            <button type="button" id="btnExportar">📥 Exportar CSV</button>
         </div>
 
-        <div id="tableContainer">
+        <div id="tableContainer" aria-live="polite">
             <div class="loading">🔄 Carregando agendamentos...</div>
         </div>
     </div>
 
     <script>
-        let apiKey = sessionStorage.getItem('adminKey');
-        if (!apiKey) {
-            apiKey = prompt('Digite a chave admin');
-            if (apiKey) sessionStorage.setItem('adminKey', apiKey);
+        let agendamentosData = [];
+        let agendamentosVisiveis = [];
+
+        async function requisicaoJson(url) {
+            const response = await fetch(url, {
+                method: 'GET',
+                credentials: 'include',
+                headers: {
+                    'Accept': 'application/json'
+                }
+            });
+
+            if (response.status === 401) {
+                window.location.replace('/login');
+                throw new Error('Sessão expirada. Redirecionando para o login.');
+            }
+
+            if (!response.ok) {
+                throw new Error(`Erro na requisição: ${response.status}`);
+            }
+
+            return response.json();
         }
 
-        let agendamentosData = [];
+        function escaparHtml(valor) {
+            return String(valor ?? '').replace(/[&<>"']/g, caractere => ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;'
+            })[caractere]);
+        }
+
+        function normalizarTexto(valor) {
+            return String(valor ?? '')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase();
+        }
 
         async function carregarAgendamentos() {
             const container = document.getElementById('tableContainer');
-            container.innerHTML = '<div class="loading">🔄 Carregando agendamentos...</div>';
+            container.innerHTML =
+                '<div class="loading">🔄 Carregando agendamentos...</div>';
 
             try {
-                const response = await fetch('/api/agendamentos', { headers: { 'x-api-key': apiKey } });
-                if (!response.ok) throw new Error('Erro ao carregar agendamentos: ' + response.status);
-                
-                const data = await response.json();
-                
-                if (data.success && data.agendamentos) {
+                const data = await requisicaoJson('/api/agendamentos');
+
+                if (data.success && Array.isArray(data.agendamentos)) {
                     agendamentosData = data.agendamentos;
-                    filtrarTabela(); // 🆕 Aplica os filtros iniciais (vazios)
-                } else {
-                    container.innerHTML = '<div class="no-data">❌ Nenhum agendamento encontrado.</div>';
+                    filtrarTabela();
+                    return;
                 }
+
+                agendamentosData = [];
+                agendamentosVisiveis = [];
+                atualizarStats([]);
+                container.innerHTML =
+                    '<div class="no-data">❌ Nenhum agendamento encontrado.</div>';
             } catch (error) {
-                console.error('❌ Erro:', error);
-                container.innerHTML = '<div class="no-data">❌ Erro ao carregar agendamentos: ' + error.message + '</div>';
+                if (error.message.startsWith('Sessão expirada')) return;
+
+                console.error('Erro ao carregar agendamentos:', error);
+                container.innerHTML =
+                    '<div class="no-data">❌ Erro ao carregar agendamentos. Tente atualizar a página.</div>';
             }
         }
 
-        // 🆕 FUNÇÃO DE FILTRO ATUALIZADA
         function filtrarTabela() {
-            const search = document.getElementById('searchInput').value.toLowerCase();
-            const statusFilter = document.getElementById('statusFilter').value;
-            const localFilter = document.getElementById('localFilter').value.toLowerCase();
-            const dateFilter = document.getElementById('dateFilter').value; // YYYY-MM-DD
+            const search = normalizarTexto(
+                document.getElementById('searchInput').value.trim()
+            );
+            const atividadeFiltro = document.getElementById('statusFilter').value;
+            const localFiltro = normalizarTexto(
+                document.getElementById('localFilter').value
+            );
+            const dataFiltro = document.getElementById('dateFilter').value;
 
-            let filtrados = agendamentosData;
+            let filtrados = [...agendamentosData];
 
-            // Filtro por Nome/Telefone
             if (search) {
-                filtrados = filtrados.filter(a => 
-                    (a.clientes?.nome || '').toLowerCase().includes(search) ||
-                    (a.clientes?.telefone || '').includes(search)
+                filtrados = filtrados.filter(agendamento =>
+                    normalizarTexto(agendamento.clientes?.nome).includes(search) ||
+                    String(agendamento.clientes?.telefone ?? '').includes(search)
                 );
             }
 
-            // Filtro por Atividade
-            if (statusFilter) {
-                filtrados = filtrados.filter(a => a.atividade && a.atividade.includes(statusFilter));
+            if (atividadeFiltro) {
+                filtrados = filtrados.filter(agendamento =>
+                    String(agendamento.atividade ?? '').includes(atividadeFiltro)
+                );
             }
 
-            // Filtro por Local
-            if (localFilter) {
-                filtrados = filtrados.filter(a => {
-                    const localTexto = (a.local_agendamento || '').toLowerCase();
-                    
-                    // Se o usuário escolheu "Rio", procura por "rio de janeiro" OU "avenida almirante"
-                    if (localFilter === 'rio') {
-                        return localTexto.includes('rio') || localTexto.includes('almirante');
+            if (localFiltro) {
+                filtrados = filtrados.filter(agendamento => {
+                    const local = normalizarTexto(agendamento.local_agendamento);
+
+                    if (localFiltro === 'rio') {
+                        return local.includes('rio') || local.includes('almirante');
                     }
-                    // Se escolheu "Paulo", procura por "são paulo" ou "sao paulo"
-                    if (localFilter === 'paulo') {
-                        return localTexto.includes('paulo');
+
+                    if (localFiltro === 'paulo') {
+                        return local.includes('paulo');
                     }
-                    // Se escolheu "Brasília"
-                    if (localFilter === 'brasília') {
-                        return localTexto.includes('brasília') || localTexto.includes('brasilia');
+
+                    if (localFiltro === 'brasilia') {
+                        return local.includes('brasilia');
                     }
-                    
-                    // Para Recife e Porto Alegre, a busca direta já funciona
-                    return localTexto.includes(localFilter);
+
+                    return local.includes(localFiltro);
                 });
             }
 
-            // Filtro por Data
-            if (dateFilter) {
-                filtrados = filtrados.filter(a => {
-                    if (!a.data_agendamento) return false;
-                    const dataAgendamento = a.data_agendamento.split('T')[0];
-                    return dataAgendamento === dateFilter;
+            if (dataFiltro) {
+                filtrados = filtrados.filter(agendamento => {
+                    if (!agendamento.data_agendamento) return false;
+                    return String(agendamento.data_agendamento).split('T')[0] === dataFiltro;
                 });
             }
 
@@ -193,133 +391,354 @@
 
         function renderizarTabela(dados) {
             const container = document.getElementById('tableContainer');
-            
-            if (!dados || dados.length === 0) {
-                container.innerHTML = '<div class="no-data">📭 Nenhum agendamento encontrado com estes filtros.</div>';
+            agendamentosVisiveis = dados;
+
+            if (!dados.length) {
+                container.innerHTML =
+                    '<div class="no-data">📭 Nenhum agendamento encontrado com estes filtros.</div>';
                 return;
             }
 
-            let html = `
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Cliente</th>
-                            <th>Telefone</th>
-                            <th>Atividade</th>
-                            <th>Data</th>
-                            <th>Hora</th>
-                            <th>Local</th>
-                            <th>Status</th>
-                            <th>Ações</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-            `;
+            const linhas = dados.map((agendamento, indice) => {
+                const nome = agendamento.clientes?.nome || 'N/A';
+                const telefone = agendamento.clientes?.telefone || 'N/A';
+                const atividade = agendamento.atividade || '-';
+                const local = agendamento.local_agendamento || '-';
+                const data = agendamento.data_agendamento
+                    ? new Date(agendamento.data_agendamento)
+                        .toLocaleDateString('pt-BR', { timeZone: 'UTC' })
+                    : '-';
+                const hora = agendamento.hora_agendamento
+                    ? String(agendamento.hora_agendamento).substring(0, 5)
+                    : '-';
+                const concluido = Boolean(agendamento.concluido);
+                const aprovacao = agendamento.status_aprovacao || 'aprovado';
+                const classeAprovacao = aprovacao === 'pendente'
+                    ? 'pendente'
+                    : (aprovacao === 'rejeitado' ? 'rejeitado' : 'aprovado');
+                const textoAprovacao = aprovacao === 'pendente'
+                    ? '⏳ Aguardando aprovação'
+                    : (aprovacao === 'rejeitado' ? '❌ Rejeitado' : '✅ Aprovado');
+                const textoRealizacao = concluido
+                    ? '✅ Treinamento concluído'
+                    : 'Ainda não realizado';
+                const acoesAprovacao = aprovacao === 'pendente' && atividade === 'Treinamento'
+                    ? `<button type="button" class="aprovar" data-aprovacao-id="${escaparHtml(agendamento.id)}" data-decisao="aprovado">Aprovar</button><button type="button" class="rejeitar" data-aprovacao-id="${escaparHtml(agendamento.id)}" data-decisao="rejeitado">Rejeitar</button>`
+                    : '';
 
-            dados.forEach(ag => {
-                const clienteNome = ag.clientes?.nome || 'N/A';
-                const clienteTelefone = ag.clientes?.telefone || 'N/A';
-                const dataFormatada = ag.data_agendamento ? new Date(ag.data_agendamento).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : '-';
-                const horaFormatada = ag.hora_agendamento ? ag.hora_agendamento.substring(0, 5) : '-';
-                const statusClass = ag.concluido ? 'concluido' : 'pendente';
-                const statusText = ag.concluido ? '✅ Concluído' : '⏳ Pendente';
-
-                html += `
+                return `
                     <tr>
-                        <td><strong>${clienteNome}</strong></td>
-                        <td>${clienteTelefone}</td>
-                        <td>${ag.atividade || '-'}</td>
-                        <td>${dataFormatada}</td>
-                        <td>${horaFormatada}</td>
-                        <td>${ag.local_agendamento || '-'}</td>
-                        <td><span class="status ${statusClass}">${statusText}</span></td>
+                        <td><strong>${escaparHtml(nome)}</strong></td>
+                        <td>${escaparHtml(telefone)}</td>
+                        <td>${escaparHtml(atividade)}</td>
+                        <td>${escaparHtml(data)}</td>
+                        <td>${escaparHtml(hora)}</td>
+                        <td>${escaparHtml(local)}</td>
+                        <td>
+                            <span class="status ${classeAprovacao}">${textoAprovacao}</span>
+                            <div style="font-size:12px;color:#666;margin-top:5px">${textoRealizacao}</div>
+                        </td>
                         <td class="actions">
-                            <button class="whatsapp" onclick="enviarWhatsApp('${clienteTelefone}', '${clienteNome}', '${ag.atividade}', '${dataFormatada}', '${horaFormatada}')">📱</button>
+                            ${acoesAprovacao}
+                            <button
+                                type="button"
+                                class="whatsapp"
+                                data-whatsapp-index="${indice}"
+                                aria-label="Enviar mensagem pelo WhatsApp para ${escaparHtml(nome)}"
+                                title="Enviar WhatsApp"
+                            >📱</button>
                         </td>
                     </tr>
                 `;
-            });
+            }).join('');
 
-            html += `</tbody></table>`;
-            container.innerHTML = html;
+            container.innerHTML = `
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Cliente</th>
+                                <th>Telefone</th>
+                                <th>Atividade</th>
+                                <th>Data</th>
+                                <th>Hora</th>
+                                <th>Local</th>
+                                <th>Status</th>
+                                <th>Ações</th>
+                            </tr>
+                        </thead>
+                        <tbody>${linhas}</tbody>
+                    </table>
+                </div>
+            `;
+        }
+
+        async function decidirAprovacao(id, decisao, botao) {
+            if (
+                decisao === 'rejeitado' &&
+                !confirm('Confirma rejeitar esta solicitação de treinamento?')
+            ) {
+                return;
+            }
+
+            botao.disabled = true;
+
+            try {
+                const response = await fetch(
+                    `/api/admin/agendamentos/${encodeURIComponent(id)}/aprovacao`,
+                    {
+                        method: 'PATCH',
+                        credentials: 'include',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json'
+                        },
+                        body: JSON.stringify({ status_aprovacao: decisao })
+                    }
+                );
+
+                if (response.status === 401) {
+                    window.location.replace('/login');
+                    return;
+                }
+
+                const result = await response.json();
+
+                if (!response.ok || !result.success) {
+                    throw new Error(
+                        result.message || 'Não foi possível analisar o pedido.'
+                    );
+                }
+
+                alert(result.message);
+                await carregarAgendamentos();
+            } catch (error) {
+                alert(error.message || 'Erro ao analisar o pedido.');
+                botao.disabled = false;
+            }
         }
 
         function atualizarStats(dados) {
             const total = dados.length;
-            const concluidos = dados.filter(a => a.concluido).length;
-            const pendentes = total - concluidos;
+            const concluidos = dados.filter(item => item.concluido).length;
 
             document.getElementById('total').textContent = total;
             document.getElementById('concluidos').textContent = concluidos;
-            document.getElementById('pendentes').textContent = pendentes;
+            document.getElementById('pendentes').textContent = total - concluidos;
         }
 
-        function enviarWhatsApp(telefone, nome, atividade, data, hora) {
-            const mensagem = `Olá ${nome}! Seu ${atividade} está agendado para ${data} às ${hora}.`;
-            const url = `https://wa.me/55${telefone}?text=${encodeURIComponent(mensagem)}`;
-            window.open(url, '_blank');
+        function enviarWhatsApp(agendamento) {
+            const telefone = String(agendamento.clientes?.telefone ?? '')
+                .replace(/\D/g, '');
+
+            if (!telefone) {
+                alert('Este agendamento não possui um telefone válido.');
+                return;
+            }
+
+            const nome = agendamento.clientes?.nome || '';
+            const atividade = agendamento.atividade || 'agendamento';
+            const data = agendamento.data_agendamento
+                ? new Date(agendamento.data_agendamento)
+                    .toLocaleDateString('pt-BR', { timeZone: 'UTC' })
+                : '';
+            const hora = agendamento.hora_agendamento
+                ? String(agendamento.hora_agendamento).substring(0, 5)
+                : '';
+
+            const mensagem =
+                `Olá ${nome}! Seu ${atividade} está agendado para ${data} às ${hora}.`;
+            const url =
+                `https://wa.me/55${telefone}?text=${encodeURIComponent(mensagem)}`;
+
+            window.open(url, '_blank', 'noopener,noreferrer');
+        }
+
+        function escaparCsv(valor) {
+            return `"${String(valor ?? '').replace(/"/g, '""')}"`;
         }
 
         function exportarCSV() {
-            // Para exportar o que está filtrado na tela, pegamos a tabela atual
-            const rows = document.querySelectorAll('#tableContainer table tbody tr');
-            if (!rows || rows.length === 0) {
+            if (!agendamentosVisiveis.length) {
                 alert('Nenhum dado para exportar.');
                 return;
             }
 
-            let csv = 'Cliente,Telefone,Atividade,Data,Hora,Local,Status\n';
-            rows.forEach(row => {
-                const cols = row.querySelectorAll('td');
-                if (cols.length >= 7) {
-                    const cliente = cols[0].innerText.trim();
-                    const telefone = cols[1].innerText.trim();
-                    const atividade = cols[2].innerText.trim();
-                    const data = cols[3].innerText.trim();
-                    const hora = cols[4].innerText.trim();
-                    const local = cols[5].innerText.trim();
-                    const status = cols[6].innerText.trim();
-                    csv += `"${cliente}","${telefone}","${atividade}","${data}","${hora}","${local}","${status}"\n`;
-                }
+            const linhas = [
+                [
+                    'Cliente',
+                    'Telefone',
+                    'Atividade',
+                    'Data',
+                    'Hora',
+                    'Local',
+                    'Aprovação',
+                    'Realização'
+                ]
+            ];
+
+            agendamentosVisiveis.forEach(agendamento => {
+                const data = agendamento.data_agendamento
+                    ? new Date(agendamento.data_agendamento)
+                        .toLocaleDateString('pt-BR', { timeZone: 'UTC' })
+                    : '-';
+                const hora = agendamento.hora_agendamento
+                    ? String(agendamento.hora_agendamento).substring(0, 5)
+                    : '-';
+
+                linhas.push([
+                    agendamento.clientes?.nome || 'N/A',
+                    agendamento.clientes?.telefone || 'N/A',
+                    agendamento.atividade || '-',
+                    data,
+                    hora,
+                    agendamento.local_agendamento || '-',
+                    ({
+                        pendente: 'Aguardando aprovação',
+                        aprovado: 'Aprovado',
+                        rejeitado: 'Rejeitado'
+                    })[agendamento.status_aprovacao || 'aprovado'],
+                    agendamento.concluido ? 'Concluído' : 'Não realizado'
+                ]);
             });
 
-            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const csv = '\uFEFF' + linhas
+                .map(linha => linha.map(escaparCsv).join(','))
+                .join('\r\n');
+
+            const blob = new Blob([csv], {
+                type: 'text/csv;charset=utf-8;'
+            });
             const link = document.createElement('a');
-            link.href = URL.createObjectURL(blob);
+            const url = URL.createObjectURL(blob);
+
+            link.href = url;
             link.download = 'agendamentos.csv';
+            document.body.appendChild(link);
             link.click();
+            link.remove();
+            URL.revokeObjectURL(url);
         }
 
         async function carregarLembretes() {
             const container = document.getElementById('tableContainer');
-            container.innerHTML = '<div class="loading">🔄 Carregando lembretes...</div>';
+            container.innerHTML =
+                '<div class="loading">🔄 Carregando lembretes...</div>';
 
             try {
-                const response = await fetch('/api/lembretes', { headers: { 'x-api-key': apiKey } });
-                const data = await response.json();
-                
-                if (data.success && data.lembretes) {
-                    let html = `<table><thead><tr><th>Cliente</th><th>Mensagem</th><th>Disparo</th><th>Status</th></tr></thead><tbody>`;
-                    data.lembretes.forEach(l => {
-                        const clienteNome = l.clientes?.nome || 'N/A';
-                        const dataDisparo = l.data_disparo ? new Date(l.data_disparo).toLocaleString('pt-BR') : '-';
-                        const status = l.status_envio || 'pendente';
-                        const statusText = status === 'enviado' ? '✅ Enviado' : status === 'pendente' ? '⏳ Pendente' : '❌ Falha';
-                        html += `<tr><td><strong>${clienteNome}</strong></td><td>${l.mensagem ? l.mensagem.substring(0, 50) + '...' : '-'}</td><td>${dataDisparo}</td><td><span class="status ${status === 'enviado' ? 'concluido' : 'pendente'}">${statusText}</span></td></tr>`;
-                    });
-                    html += `</tbody></table>`;
-                    container.innerHTML = html;
-                } else {
-                    container.innerHTML = '<div class="no-data">📭 Nenhum lembrete encontrado.</div>';
+                const data = await requisicaoJson('/api/lembretes');
+
+                if (
+                    !data.success ||
+                    !Array.isArray(data.lembretes) ||
+                    !data.lembretes.length
+                ) {
+                    container.innerHTML =
+                        '<div class="no-data">📭 Nenhum lembrete encontrado.</div>';
+                    return;
                 }
+
+                const linhas = data.lembretes.map(lembrete => {
+                    const nome = lembrete.clientes?.nome || 'N/A';
+                    const mensagem = lembrete.mensagem
+                        ? `${lembrete.mensagem.substring(0, 50)}${lembrete.mensagem.length > 50 ? '...' : ''}`
+                        : '-';
+                    const dataDisparo = lembrete.data_disparo
+                        ? new Date(lembrete.data_disparo).toLocaleString('pt-BR')
+                        : '-';
+                    const status = lembrete.status_envio || 'pendente';
+                    const enviado = status === 'enviado';
+                    const statusTexto = enviado
+                        ? '✅ Enviado'
+                        : status === 'pendente'
+                            ? '⏳ Pendente'
+                            : '❌ Falha';
+                    const classeStatus = enviado ? 'concluido' : 'pendente';
+
+                    return `
+                        <tr>
+                            <td><strong>${escaparHtml(nome)}</strong></td>
+                            <td>${escaparHtml(mensagem)}</td>
+                            <td>${escaparHtml(dataDisparo)}</td>
+                            <td>
+                                <span class="status ${classeStatus}">
+                                    ${statusTexto}
+                                </span>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+
+                container.innerHTML = `
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Cliente</th>
+                                    <th>Mensagem</th>
+                                    <th>Disparo</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>${linhas}</tbody>
+                        </table>
+                    </div>
+                `;
             } catch (error) {
-                container.innerHTML = '<div class="no-data">❌ Erro ao carregar lembretes.</div>';
+                if (error.message.startsWith('Sessão expirada')) return;
+
+                console.error('Erro ao carregar lembretes:', error);
+                container.innerHTML =
+                    '<div class="no-data">❌ Erro ao carregar lembretes. Tente novamente.</div>';
             }
         }
 
-        document.addEventListener('DOMContentLoaded', function() {
+        document.getElementById('tabAgendamentos').addEventListener('click', () => {
+            document.getElementById('tabAgendamentos').classList.add('active');
+            document.getElementById('tabLembretes').classList.remove('active');
+            document.getElementById('stats').style.display = '';
+            document.getElementById('filters').style.display = '';
             carregarAgendamentos();
         });
+
+        document.getElementById('tabLembretes').addEventListener('click', () => {
+            document.getElementById('tabLembretes').classList.add('active');
+            document.getElementById('tabAgendamentos').classList.remove('active');
+            document.getElementById('stats').style.display = 'none';
+            document.getElementById('filters').style.display = 'none';
+            carregarLembretes();
+        });
+
+        document.getElementById('searchInput').addEventListener('input', filtrarTabela);
+        document.getElementById('statusFilter').addEventListener('change', filtrarTabela);
+        document.getElementById('localFilter').addEventListener('change', filtrarTabela);
+        document.getElementById('dateFilter').addEventListener('change', filtrarTabela);
+        document.getElementById('btnLimpar').addEventListener('click', limparFiltros);
+        document.getElementById('btnAtualizar').addEventListener('click', carregarAgendamentos);
+        document.getElementById('btnExportar').addEventListener('click', exportarCSV);
+
+        document.getElementById('tableContainer').addEventListener('click', event => {
+            const botaoDecisao = event.target.closest('[data-aprovacao-id]');
+
+            if (botaoDecisao) {
+                decidirAprovacao(
+                    botaoDecisao.dataset.aprovacaoId,
+                    botaoDecisao.dataset.decisao,
+                    botaoDecisao
+                );
+                return;
+            }
+
+            const botao = event.target.closest('[data-whatsapp-index]');
+            if (!botao) return;
+
+            const indice = Number(botao.dataset.whatsappIndex);
+            const agendamento = agendamentosVisiveis[indice];
+
+            if (agendamento) enviarWhatsApp(agendamento);
+        });
+
+        document.addEventListener('DOMContentLoaded', carregarAgendamentos);
     </script>
 </body>
 </html>
