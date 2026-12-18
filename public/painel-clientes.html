@@ -36,6 +36,8 @@
         .btn-atualizar { background: #003366; color: white; border: none; padding: 6px 14px; border-radius: 4px; cursor: pointer; font-size: 12px; transition: 0.3s; }
         .btn-atualizar:hover { background: #004488; }
         .btn-atualizar:disabled { opacity: 0.6; cursor: not-allowed; }
+        .btn-link-treinamento { background: #0b7a53; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; margin-left: 5px; }
+        .btn-link-treinamento:disabled { opacity: 0.6; cursor: wait; }
 
         .loading { text-align: center; padding: 40px; }
         .spinner { border: 4px solid #f3f3f3; border-top: 4px solid #003366; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; margin: 0 auto; }
@@ -60,7 +62,7 @@
 <div class="container">
     <div class="header">
         <h1>📊 GetVisa - Painel de Clientes</h1>
-        <a href="/dashboard?api_key=admin123" class="logout">← Voltar ao Dashboard</a>
+        <a href="/dashboard" class="logout">← Voltar ao Dashboard</a>
     </div>
 
     <div id="alertContainer"></div>
@@ -246,7 +248,104 @@ function renderClientes(clientes) {
                 </button>
             </td>
         `;
+        const acoes = tr.lastElementChild;
+        const botaoLink = document.createElement('button');
+        botaoLink.type = 'button';
+        botaoLink.className = 'btn-link-treinamento';
+        botaoLink.textContent = '🔗 Link de treinamento';
+        botaoLink.addEventListener('click', () => gerarLinkTreinamento(cliente.id, botaoLink));
+        acoes.appendChild(botaoLink);
         body.appendChild(tr);
+    });
+}
+
+async function gerarLinkTreinamento(clienteId, botao) {
+    if (!clienteId) {
+        showAlert('Não foi possível identificar este cliente.', 'error');
+        return;
+    }
+    botao.disabled = true;
+    const textoOriginal = botao.textContent;
+    botao.textContent = 'Gerando...';
+    try {
+        const response = await fetch('/api/admin/treinamento-link', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({ cliente_id: clienteId })
+        });
+        const result = await response.json();
+        if (response.status === 401) {
+            window.location.replace('/login');
+            return;
+        }
+        if (!response.ok || !result.success || !result.path) {
+            throw new Error(result.message || 'Não foi possível gerar o link.');
+        }
+
+        const linkUrl = new URL(result.path, window.location.origin);
+        const caminho = linkUrl.pathname.endsWith('/') ? linkUrl.pathname.slice(0, -1) : linkUrl.pathname;
+        if (caminho === '/agendar-treinamento') {
+            linkUrl.pathname = `${caminho}.html`;
+        }
+        mostrarLinkTreinamento(linkUrl.href);
+    } catch (error) {
+        showAlert(error.message || 'Erro ao gerar o link.', 'error');
+    } finally {
+        botao.disabled = false;
+        botao.textContent = textoOriginal;
+    }
+}
+
+function mostrarLinkTreinamento(link) {
+    const modalAnterior = document.getElementById('modalLinkTreinamento');
+    if (modalAnterior) modalAnterior.remove();
+
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay';
+    modal.id = 'modalLinkTreinamento';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'tituloLinkTreinamento');
+    modal.innerHTML = `
+        <div class="modal-box">
+            <h3 id="tituloLinkTreinamento">🔗 Link de treinamento pronto</h3>
+            <p style="color:#555;font-size:14px;line-height:1.5;">Copie e envie este link ao cliente. Ele é individual e válido por 7 dias.</p>
+            <input id="linkTreinamentoGerado" type="text" readonly aria-label="Link assinado de treinamento" style="width:100%;padding:10px;margin:12px 0;border:1px solid #bbb;border-radius:6px;font-size:13px;">
+            <div class="modal-actions">
+                <button type="button" class="btn-confirmar" id="copiarLinkTreinamento">📋 Copiar link</button>
+                <button type="button" class="btn-cancelar" id="abrirLinkTreinamento">↗ Abrir formulário</button>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn-cancelar" id="fecharLinkTreinamento">Fechar</button>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+
+    const campoLink = document.getElementById('linkTreinamentoGerado');
+    campoLink.value = link;
+    campoLink.focus();
+    campoLink.select();
+
+    document.getElementById('copiarLinkTreinamento').addEventListener('click', async () => {
+        try {
+            await navigator.clipboard.writeText(link);
+            showAlert('Link copiado. Envie-o ao cliente pelo canal habitual.', 'success');
+        } catch {
+            campoLink.focus();
+            campoLink.select();
+            const copiou = document.execCommand('copy');
+            showAlert(copiou ? 'Link copiado.' : 'O link está selecionado; copie com ⌘C ou Ctrl+C.', copiou ? 'success' : 'error');
+        }
+    });
+
+    document.getElementById('abrirLinkTreinamento').addEventListener('click', () => {
+        window.open(link, '_blank', 'noopener,noreferrer');
+    });
+    document.getElementById('fecharLinkTreinamento').addEventListener('click', () => modal.remove());
+    modal.addEventListener('click', event => {
+        if (event.target === modal) modal.remove();
     });
 }
 
@@ -375,7 +474,6 @@ async function confirmarAtualizacao(telefone) {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            'x-admin-key': window.location.hostname.includes('web-production') ? 'staging123' : 'admin123'
         },
         body: JSON.stringify({
             telefone: telefone,

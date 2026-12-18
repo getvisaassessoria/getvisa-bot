@@ -97,12 +97,25 @@
     <script>
         // Pega parâmetros da URL
         const params = new URLSearchParams(window.location.search);
-        const clienteId = params.get('cliente_id');
-        const entrevistaId = params.get('entrevista_id');
+        const token = params.get('token');
         const dataSugerida = params.get('data_sugerida');
+        const campoData = document.getElementById('dataSugerida');
 
+        function obterDataHoraSaoPaulo() {
+            const partes = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+                timeZone: 'America/Sao_Paulo',
+                year: 'numeric', month: '2-digit', day: '2-digit',
+                hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+            }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
+            return {
+                data: `${partes.year}-${partes.month}-${partes.day}`,
+                horario: `${partes.hour}:${partes.minute}`
+            };
+        }
+
+        campoData.min = obterDataHoraSaoPaulo().data;
         if (dataSugerida) {
-            document.getElementById('dataSugerida').value = dataSugerida;
+            campoData.value = dataSugerida;
         }
 
         async function agendarTreinamento() {
@@ -110,8 +123,8 @@
             const data = document.getElementById('dataSugerida').value;
             const horario = document.getElementById('horario').value;
 
-            if (!clienteId) {
-                alert('❌ Cliente não identificado. Por favor, acesse pelo link enviado no WhatsApp.');
+            if (!token) {
+                alert('❌ Link inválido. Solicite um novo link à equipe GetVisa.');
                 return;
             }
 
@@ -120,16 +133,16 @@
                 return;
             }
 
-            const payload = {
-                cliente_id: clienteId,
-                entrevista_id: entrevistaId,
-                tipo: tipo,
-                data: data,
-                horario: horario
-            };
+            const agoraSP = obterDataHoraSaoPaulo();
+            if (`${data}T${horario}` <= `${agoraSP.data}T${agoraSP.horario}`) {
+                alert('❌ Escolha uma data e um horário futuros.');
+                return;
+            }
+
+            const payload = { token, tipo, data, horario };
 
             try {
-                const response = await fetch('/api/agendar-treinamento', {
+                const response = await fetch('/api/agendar-treinamento-publico', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
@@ -140,13 +153,10 @@
                 if (result.success) {
                     document.getElementById('form').classList.add('hidden');
                     document.getElementById('resultado').classList.remove('hidden');
-                    document.getElementById('mensagem').innerHTML = `
-                        <p class="success">✅ Treinamento agendado com sucesso!</p>
-                        <p><strong>Tipo:</strong> ${tipo}</p>
-                        <p><strong>Data:</strong> ${new Date(data).toLocaleDateString('pt-BR')}</p>
-                        <p><strong>Horário:</strong> ${horario}</p>
-                        <p>Em breve nossa equipe entrará em contato para confirmar.</p>
-                    `;
+                    const mensagem = document.getElementById('mensagem');
+                    mensagem.className = 'success';
+                    const dataFormatada = data.split('-').reverse().join('/');
+                    mensagem.textContent = `✅ Solicitação recebida. A equipe confirmará o treinamento após analisar o pedido (tipo ${tipo}, ${dataFormatada} às ${horario}).`;
                 } else {
                     alert('❌ Erro ao agendar: ' + (result.message || 'tente novamente'));
                 }

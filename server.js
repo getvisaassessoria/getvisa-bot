@@ -14,6 +14,7 @@ const { createClient } = require('@supabase/supabase-js');
 require('dotenv').config();
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const cron = require('node-cron');
 const multer = require('multer');
 const auth = require('./middleware/auth');
@@ -22,6 +23,7 @@ const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KE
 const PORT = process.env.PORT || 10000;
 const LINK_PORTAL = 'https://app.getvisa.com.br/meu-processo';
 const userTimeouts = new Map(); // 🆕 Controle de Debounce
+const session = require('express-session');
 
 function rodapePortal() {
     return `\n\n━━━━━━━━━━━━━━━━━━━━\n` +
@@ -131,26 +133,82 @@ console.log(`✅ Cliente Supabase: ${supabase ? 'INICIALIZADO' : 'NÃO DISPONÍV
 // 4. MIDDLEWARES E CONFIGURAÇÕES EXPRESS
 // ============================================================
 app.use(cors());
+
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+const sessionSecret = process.env.SESSION_SECRET;
+
+if (!sessionSecret || sessionSecret.length < 32) {
+    throw new Error('SESSION_SECRET ausente ou menor que 32 caracteres.');
+}
+
+// Necessário quando a aplicação recebe tráfego HTTPS por um proxy, como no Railway.
+app.set('trust proxy', 1);
+
+app.use(session({
+    name: 'getvisa.sid',
+    secret: sessionSecret,
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        maxAge: 8 * 60 * 60 * 1000
+    }
+}));
+
 app.use(auth.logAcesso);
-app.use((req, res, next) => {
-    console.log(`📨 ${req.method} ${req.url}`);
-    next();
-});
+
 
 const uploadMemory = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 10 * 1024 * 1024 },
     fileFilter: (req, file, cb) => {
-        if (file.mimetype === 'application/pdf') cb(null, true);
-        else cb(new Error('Apenas arquivos PDF são permitidos'));
+        if (file.mimetype === 'application/pdf') {
+            cb(null, true);
+        } else {
+            cb(new Error('Apenas arquivos PDF são permitidos'));
+        }
     }
 });
+
 console.log('✅ Multer configurado com memoryStorage');
 
 const publicPath = path.join(__dirname, 'public');
-if (!fs.existsSync(publicPath)) fs.mkdirSync(publicPath, { recursive: true });
+
+if (!fs.existsSync(publicPath)) {
+    fs.mkdirSync(publicPath, { recursive: true });
+}
+
+const paginasAdmin = new Set([
+    '/dashboard.html',
+    '/dashboard-novo.html',
+    '/painel-clientes.html',
+    '/painel-reenvios.html',
+    '/painel-solicitacoes.html',
+    '/upload-casv-pdf.html'
+]);
+
+app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+
+    let caminho;
+    try {
+        caminho = decodeURIComponent(req.path);
+    } catch {
+        return res.sendStatus(400);
+    }
+
+    if (!paginasAdmin.has(caminho)) return next();
+
+    return auth.verificarAdmin(req, res, () =>
+        res.sendFile(path.join(publicPath, caminho.slice(1)))
+    );
+});
+
+
 app.use(express.static(publicPath));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
@@ -200,6 +258,25 @@ function registrarFalhaLogin(ip) {
 
 function limparTentativasLogin(ip) {
     tentativasLogin.delete(ip);
+}
+
+const tentativasPedidoTreinamento = new Map();
+const LIMITE_PEDIDO_TREINAMENTO = 5;
+const JANELA_PEDIDO_TREINAMENTO_MS = 15 * 60 * 1000;
+
+function limitarPedidoTreinamento(req, res, next) {
+    const ip = req.ip || req.socket?.remoteAddress || 'desconhecido';
+    const agora = Date.now();
+    let registro = tentativasPedidoTreinamento.get(ip);
+    if (!registro || agora - registro.inicio >= JANELA_PEDIDO_TREINAMENTO_MS) {
+        registro = { inicio: agora, tentativas: 0 };
+    }
+    if (registro.tentativas >= LIMITE_PEDIDO_TREINAMENTO) {
+        return res.status(429).json({ success: false, message: 'Muitas tentativas. Aguarde alguns minutos e tente novamente.' });
+    }
+    registro.tentativas += 1;
+    tentativasPedidoTreinamento.set(ip, registro);
+    next();
 }
 
 function gerarTokenPortal() {
@@ -509,7 +586,7 @@ async function clientePodeReceberNotificacoes(telefone) {
 // ============================================================
 // 7. FUNÇÕES DE GERENCIAMENTO DE CLIENTES E ETAPAS
 // ============================================================
-async function atualizarStatusCliente(telefone, novoStatus, dadosAdicionais = {}) {
+async function atualizarStatusCliente(telefone, novoStatus, dadosAdicionais = {}, options = {}) {
     try {
         const updateData = { status: novoStatus, updated_at: new Date().toISOString(), ...dadosAdicionais };
         const { data, error } = await supabase
@@ -583,7 +660,9 @@ async function atualizarStatusCliente(telefone, novoStatus, dadosAdicionais = {}
             }
         }
 
-        await enviarNotificacaoStatus(telefone, novoStatus, data.nome);
+        if (options.enviarNotificacao !== false) {
+            await enviarNotificacaoStatus(telefone, novoStatus, data.nome);
+        }
         return { success: true, data };
     } catch (error) {
         console.error('❌ Erro ao atualizar status:', error);
@@ -2354,11 +2433,62 @@ function checkPageBreak(alturaNecessaria) {
 // 12. ROTAS DA API
 // ============================================================
 app.post('/api/admin/login', (req, res) => {
-    const { apiKey } = req.body;
-    const validKey = 'admin123';
-    if (!apiKey) return res.status(400).json({ success: false, message: 'Chave não informada.' });
-    if (apiKey === validKey) return res.json({ success: true, message: 'Login autorizado' });
-    return res.status(401).json({ success: false, message: 'Chave inválida.' });
+    const chaveRecebida = req.body?.apiKey;
+    const chaveConfigurada = auth.ADMIN_API_KEY;
+
+    if (typeof chaveRecebida !== 'string' || typeof chaveConfigurada !== 'string') {
+        return res.status(401).json({
+            success: false,
+            message: 'Chave inválida.'
+        });
+    }
+
+    const recebida = Buffer.from(chaveRecebida);
+    const configurada = Buffer.from(chaveConfigurada);
+
+    if (
+        recebida.length !== configurada.length ||
+        !require('crypto').timingSafeEqual(recebida, configurada)
+    ) {
+        return res.status(401).json({
+            success: false,
+            message: 'Chave inválida.'
+        });
+    }
+
+    if (!req.session) {
+        return res.status(500).json({
+            success: false,
+            message: 'Sessão indisponível.'
+        });
+    }
+
+    req.session.regenerate((erro) => {
+        if (erro) {
+            console.error('Erro ao iniciar sessão administrativa.');
+            return res.status(500).json({
+                success: false,
+                message: 'Não foi possível iniciar a sessão.'
+            });
+        }
+
+        req.session.admin = {
+            authenticated: true,
+            loginAt: new Date().toISOString()
+        };
+
+        req.session.save((erroAoSalvar) => {
+            if (erroAoSalvar) {
+                console.error('Erro ao salvar sessão administrativa.');
+                return res.status(500).json({
+                    success: false,
+                    message: 'Não foi possível salvar a sessão.'
+                });
+            }
+
+            return res.json({ success: true });
+        });
+    });
 });
 
 app.get('/admin.html', auth.verificarAdmin, (req, res) => {
@@ -2421,7 +2551,7 @@ app.get('/login', (req, res) => {
             <input type="password" name="apiKey" placeholder="Digite sua chave">
             <button type="submit">Entrar</button>
         </form>
-        <p>Use a chave: <strong>admin123</strong></p>
+
     `);
 });
 
@@ -3340,7 +3470,7 @@ async function notificarSolicitacaoAlteracao(cliente, campo, valorAntigo, valorN
                     <li><strong>Motivo:</strong> ${motivo || '(não informado)'}</li>
                     <li><strong>Data:</strong> ${dataHora}</li>
                 </ul>
-                <p>🗂️ <a href="https://app.getvisa.com.br/painel-solicitacoes?api_key=admin123">Analisar no painel</a></p>
+                <p>🗂️ <a href="https://app.getvisa.com.br/painel-solicitacoes">Analisar no painel</a></p>
             `
         });
     } catch (e) { console.error('Erro email solicitação:', e); }
@@ -3356,7 +3486,7 @@ async function notificarSolicitacaoAlteracao(cliente, campo, valorAntigo, valorN
             `*Para:* ${valorNovo}\n` +
             `*Motivo:* ${motivo || '(não informado)'}\n\n` +
             `${alerta || ''}\n\n` +
-            `Analisar: https://app.getvisa.com.br/painel-solicitacoes?api_key=admin123`;
+            `Analisar: https://app.getvisa.com.br/painel-solicitacoes`;
         await enviarWhatsApp(zapEquipe, msg);
     } catch (e) { console.error('Erro WhatsApp solicitação:', e); }
 }
@@ -4783,7 +4913,7 @@ app.post('/api/submit-passaporte', async (req, res) => {
                         <strong>Telefone:</strong> ${telefoneRealVal}</p>
                         <p>O PDF completo com todos os dados do formulário está em anexo.</p>
                         <div style="margin-top: 30px; text-align: center;">
-                            <a href="https://app.getvisa.com.br/painel?api_key=admin123" style="background: #003366; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px; font-weight: bold;">Acessar o Painel Admin</a>
+                            <a href="https://app.getvisa.com.br/painel" style="background: #003366; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px; font-weight: bold;">Acessar o Painel Admin</a>
                         </div>
                     </div>
                 </div>
@@ -4879,7 +5009,11 @@ app.get('/api/passaporte-titular/:uuid', async (req, res) => {
 });
 
 
-app.post('/api/agendamentos/upload-pdf', uploadMemory.single('pdfFile'), async (req, res) => {
+app.post(
+    '/api/agendamentos/upload-pdf',
+    auth.verificarApiKey,
+    uploadMemory.single('pdfFile'),
+    async (req, res) => {
     console.log('🔥 ROTA /api/agendamentos/upload-pdf CHAMADA!');
     try {
         if (!req.file) return res.status(400).json({ success: false, message: 'Nenhum arquivo enviado.' });
@@ -5185,10 +5319,8 @@ app.get('/api/lembretes', auth.verificarApiKey, async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: error.message }); }
 });
 
-app.post('/api/admin/regenerar-pdf', async (req, res) => {
+app.post('/api/admin/regenerar-pdf', auth.verificarApiKey, async (req, res) => {
     try {
-        const adminKey = req.headers['x-admin-key'];
-        if (adminKey !== ADMIN_API_KEY) return res.status(401).json({ error: 'Não autorizado' });
         const { telefone, email, enviar_whatsapp } = req.body;
         if (!telefone) return res.status(400).json({ error: 'Telefone é obrigatório' });
         const telefoneLimpo = limparTelefone(telefone);
@@ -5207,10 +5339,8 @@ app.post('/api/admin/regenerar-pdf', async (req, res) => {
     } catch (error) { res.status(500).json({ error: error.message }); }
 });
 
-app.get('/api/admin/buscar-formulario/:telefone', async (req, res) => {
+app.get('/api/admin/buscar-formulario/:telefone', auth.verificarApiKey, async (req, res) => {
     try {
-        const adminKey = req.headers['x-admin-key'];
-        if (adminKey !== ADMIN_API_KEY) return res.status(401).json({ error: 'Não autorizado' });
         const telefone = req.params.telefone;
         const telefoneLimpo = limparTelefone(telefone);
         const tabelas = ['formularios_ds160', 'clientes_ativos', 'clientes'];
@@ -5224,7 +5354,7 @@ app.get('/api/admin/buscar-formulario/:telefone', async (req, res) => {
     } catch (error) { res.status(500).json({ error: error.message }); }
 });
 
-app.post('/api/clientes/finalizar', async (req, res) => {
+app.post('/api/clientes/finalizar', auth.verificarApiKey, async (req, res) => {
     try {
         let telefone = req.body.telefone;
         let resultado = req.body.resultado || 'aprovado';
@@ -5256,7 +5386,28 @@ app.post('/api/clientes/finalizar', async (req, res) => {
     } catch (error) { res.status(500).json({ erro: error.message }); }
 });
 
-app.post('/api/etapas/finalizar', async (req, res) => {
+app.post('/api/admin/logout', (req, res) => {
+    if (!req.session) {
+        return res.json({ success: true });
+    }
+
+    req.session.destroy((error) => {
+        if (error) {
+            return res.status(500).json({ success: false });
+        }
+
+        res.clearCookie('getvisa.sid', {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === 'production',
+            sameSite: 'lax',
+            path: '/'
+        });
+
+        return res.json({ success: true });
+    });
+});
+
+app.post('/api/etapas/finalizar', auth.verificarApiKey, async (req, res) => {
     try {
         let telefone = req.body.telefone;
         let etapaFinal = req.body.etapa_final || 'passaporte_retornado';
@@ -5288,7 +5439,7 @@ app.post('/api/etapas/finalizar', async (req, res) => {
     } catch (error) { res.status(500).json({ sucesso: false, erro: error.message }); }
 });
 
-app.get('/api/clientes/finalizados', async (req, res) => {
+app.get('/api/clientes/finalizados', auth.verificarApiKey, async (req, res) => {
     try {
         const { data, error } = await supabase.from('clientes_finalizados').select('*').order('data_finalizacao', { ascending: false });
         if (error) return res.status(500).json({ success: false, error: error.message });
@@ -5296,7 +5447,7 @@ app.get('/api/clientes/finalizados', async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: error.message }); }
 });
 
-app.get('/api/clientes/finalizados/:telefone', async (req, res) => {
+app.get('/api/clientes/finalizados/:telefone', auth.verificarApiKey, async (req, res) => {
     try {
         const telefone = req.params.telefone;
         const telefoneLimpo = limparTelefone(telefone);
@@ -5311,7 +5462,7 @@ app.get('/api/clientes/finalizados/:telefone', async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: error.message }); }
 });
 
-app.post('/api/clientes/reabrir', async (req, res) => {
+app.post('/api/clientes/reabrir', auth.verificarApiKey, async (req, res) => {
     try {
         const telefone = req.body.telefone;
         const telefoneLimpo = limparTelefone(telefone);
@@ -5330,7 +5481,7 @@ app.post('/api/clientes/reabrir', async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: error.message }); }
 });
 
-app.get('/api/clientes/buscar/:telefone', async (req, res) => {
+app.get('/api/clientes/buscar/:telefone', auth.verificarApiKey, async (req, res) => {
     try {
         const telefone = req.params.telefone;
         const telefoneLimpo = limparTelefone(telefone);
@@ -5340,7 +5491,7 @@ app.get('/api/clientes/buscar/:telefone', async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: error.message }); }
 });
 
-app.get('/api/clientes/ativos', async (req, res) => {
+app.get('/api/clientes/ativos', auth.verificarApiKey, async (req, res) => {
     try {
         const { data, error } = await supabase.from('clientes_ativos').select('telefone, nome').order('criado_em', { ascending: false });
         if (error) return res.status(500).json({ success: false, error: error.message });
@@ -5348,7 +5499,7 @@ app.get('/api/clientes/ativos', async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: error.message }); }
 });
 
-app.get('/api/clientes/listar', async (req, res) => {
+app.get('/api/clientes/listar', auth.verificarApiKey, async (req, res) => {
     try {
         const { data, error } = await supabase.from('clientes').select('*').order('nome', { ascending: true });
         if (error) return res.status(500).json({ success: false, error: error.message });
@@ -5356,10 +5507,8 @@ app.get('/api/clientes/listar', async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: error.message }); }
 });
 
-app.post('/api/admin/notificar-cliente', async (req, res) => {
+app.post('/api/admin/notificar-cliente', auth.verificarApiKey, async (req, res) => {
     try {
-        const adminKey = req.headers['x-admin-key'];
-        if (adminKey !== ADMIN_API_KEY) return res.status(401).json({ error: 'Não autorizado' });
         const { telefone, mensagem } = req.body;
         if (!telefone) return res.status(400).json({ error: 'Telefone é obrigatório' });
         const telefoneLimpo = limparTelefone(telefone);
@@ -5375,10 +5524,8 @@ app.post('/api/admin/notificar-cliente', async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: error.message }); }
 });
 
-app.post('/api/etapas/notificar-por-tipo', async (req, res) => {
+app.post('/api/etapas/notificar-por-tipo', auth.verificarApiKey, async (req, res) => {
     try {
-        const adminKey = req.headers['x-admin-key'];
-        if (adminKey !== ADMIN_API_KEY) return res.status(401).json({ error: 'Não autorizado' });
         const { telefone, tipo, mensagem } = req.body;
         if (!telefone || !tipo) return res.status(400).json({ error: 'Telefone e tipo são obrigatórios' });
         const telefoneLimpo = limparTelefone(telefone);
@@ -5389,7 +5536,7 @@ app.post('/api/etapas/notificar-por-tipo', async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: error.message }); }
 });
 
-app.get('/api/etapas/estatisticas', async (req, res) => {
+app.get('/api/etapas/estatisticas', auth.verificarApiKey, async (req, res) => {
     try {
         const { data, error } = await supabase.from('etapas_processo').select('etapa_atual');
         if (error) throw error;
@@ -5401,10 +5548,8 @@ app.get('/api/etapas/estatisticas', async (req, res) => {
     } catch (error) { res.status(500).json({ erro: error.message }); }
 });
 
-app.post('/api/admin/atualizar-status', async (req, res) => {
+app.post('/api/admin/atualizar-status', auth.verificarApiKey, async (req, res) => {
     try {
-        const adminKey = req.headers['x-admin-key'];
-        if (adminKey !== ADMIN_API_KEY) return res.status(401).json({ error: 'Não autorizado' });
         
         const { telefone, status, observacao, silenciar_bot } = req.body;
         
@@ -5433,10 +5578,8 @@ app.post('/api/admin/atualizar-status', async (req, res) => {
     }
 });
 
-app.post('/api/admin/atualizar-treinamento', async (req, res) => {
+app.post('/api/admin/atualizar-treinamento', auth.verificarApiKey, async (req, res) => {
     try {
-        const adminKey = req.headers['x-admin-key'];
-        if (adminKey !== ADMIN_API_KEY) return res.status(401).json({ error: 'Não autorizado' });
         const { telefone, treinamento_data, treinamento_hora, treinamento_local, treinamento_modalidade, treinamento_link } = req.body;
         if (!telefone) return res.status(400).json({ success: false, message: 'Telefone é obrigatório' });
         const treinamento = { data: treinamento_data, hora: treinamento_hora, local: treinamento_local, modalidade: treinamento_modalidade || 'presencial', link: treinamento_link || null };
@@ -5478,16 +5621,9 @@ app.get('/health', (req, res) => res.json({ status: 'OK', timestamp: new Date().
 app.get('/ping', (req, res) => res.send('pong'));
 app.get('/api/status', (req, res) => res.json({ status: 'online', port: PORT, timestamp: new Date().toISOString(), supabase: !!supabase }));
 
-app.post('/api/test-receive', (req, res) => { console.log('📨 Teste receive:', req.body); res.json({ success: true }); });
-app.post('/api/debug/criar-cliente', async (req, res) => { /* ... */ });
-app.get('/api/debug/verificar-tabela', async (req, res) => { /* ... */ });
-app.post('/api/debug/criar-tabela', async (req, res) => { /* ... */ });
-app.post('/api/debug/testar-webhook', async (req, res) => { /* ... */ });
-app.post('/api/test/webhook-manual', async (req, res) => { /* ... */ });
-app.get('/api/test/zapi', async (req, res) => { /* ... */ });
-app.get('/api/admin/verificar-cliente/:telefone', async (req, res) => { /* ... */ });
 
-app.get('/api/dashboard-data', async (req, res) => {
+
+app.get('/api/dashboard-data', auth.verificarApiKey, async (req, res) => {
     try {
         const { data: clientes, error: clientesError } = await supabase.from('clientes').select('*').order('created_at', { ascending: false });
         if (clientesError) return res.status(500).json({ error: clientesError.message });
@@ -5527,7 +5663,226 @@ app.get('/api/dashboard-data', async (req, res) => {
     } catch (error) { res.status(500).json({ error: error.message }); }
 });
 
-app.post('/api/agendar-treinamento', async (req, res) => {
+
+// Links assinados para pedidos públicos de treinamento.
+// A chave é derivada do SESSION_SECRET, sem exigir nova variável no Railway.
+function assinarTokenTreinamento(claims) {
+    const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+    const signingKey = crypto.createHmac('sha256', sessionSecret)
+        .update('getvisa:training-link:v1')
+        .digest();
+    const signature = crypto.createHmac('sha256', signingKey).update(payload).digest('base64url');
+    return `${payload}.${signature}`;
+}
+
+function verificarTokenTreinamento(token) {
+    if (typeof token !== 'string' || token.length > 2048) return null;
+    const partes = token.split('.');
+    if (partes.length !== 2) return null;
+    const [payload, signature] = partes;
+    const signingKey = crypto.createHmac('sha256', sessionSecret)
+        .update('getvisa:training-link:v1')
+        .digest();
+    const esperada = crypto.createHmac('sha256', signingKey).update(payload).digest();
+    let recebida;
+    try { recebida = Buffer.from(signature, 'base64url'); } catch { return null; }
+    if (recebida.length !== esperada.length || !crypto.timingSafeEqual(recebida, esperada)) return null;
+    try {
+        const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+        if (claims.v !== 1 || typeof claims.sub !== 'string' || !/^[0-9a-f-]{36}$/i.test(claims.sub)) return null;
+        if (!Number.isInteger(claims.exp) || claims.exp <= Math.floor(Date.now() / 1000)) return null;
+        if (typeof claims.jti !== 'string' || !/^[0-9a-f]{32}$/i.test(claims.jti)) return null;
+        return claims;
+    } catch {
+        return null;
+    }
+}
+
+// Emite o link apenas para equipe autenticada. O navegador compõe a URL absoluta
+// com a origem do ambiente em que o painel está aberto (staging ou produção).
+app.post('/api/admin/treinamento-link', auth.verificarAdmin, async (req, res) => {
+    try {
+        const clienteId = String(req.body?.cliente_id || '');
+        if (!/^[0-9a-f-]{36}$/i.test(clienteId)) {
+            return res.status(400).json({ success: false, message: 'Cliente inválido.' });
+        }
+        const { data: cliente, error } = await supabase
+            .from('clientes')
+            .select('id')
+            .eq('id', clienteId)
+            .maybeSingle();
+        if (error) throw error;
+        if (!cliente) return res.status(404).json({ success: false, message: 'Cliente não encontrado.' });
+
+        const now = Math.floor(Date.now() / 1000);
+        const token = assinarTokenTreinamento({
+            v: 1,
+            sub: cliente.id,
+            iat: now,
+            exp: now + 7 * 24 * 60 * 60,
+            jti: crypto.randomBytes(16).toString('hex')
+        });
+        return res.json({ success: true, path: `/agendar-treinamento?token=${encodeURIComponent(token)}` });
+    } catch (error) {
+        console.error('Erro ao gerar link de treinamento:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível gerar o link.' });
+    }
+});
+
+// Aprovar/rejeitar somente pedidos ainda pendentes; esta rota exige sessão de equipe.
+app.patch('/api/admin/agendamentos/:id/aprovacao', auth.verificarAdmin, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const decisao = req.body?.status_aprovacao;
+        if (!['aprovado', 'rejeitado'].includes(decisao)) {
+            return res.status(400).json({ success: false, message: 'Decisão inválida.' });
+        }
+
+        const { data: agendamento, error: buscaError } = await supabase
+            .from('agendamentos')
+            .select('id, cliente_id, atividade, data_agendamento, hora_agendamento, local_agendamento, status_aprovacao')
+            .eq('id', id)
+            .maybeSingle();
+        if (buscaError) throw buscaError;
+        if (!agendamento) return res.status(404).json({ success: false, message: 'Agendamento não encontrado.' });
+        if (agendamento.status_aprovacao !== 'pendente') {
+            return res.status(409).json({ success: false, message: 'Este pedido já foi analisado.' });
+        }
+        if (agendamento.atividade !== 'Treinamento') {
+            return res.status(400).json({ success: false, message: 'Este pedido não é um treinamento.' });
+        }
+
+        const { data: atualizado, error: updateError } = await supabase
+            .from('agendamentos')
+            .update({ status_aprovacao: decisao, updated_at: new Date().toISOString() })
+            .eq('id', id)
+            .eq('status_aprovacao', 'pendente')
+            .select('id, cliente_id, status_aprovacao')
+            .maybeSingle();
+        if (updateError) throw updateError;
+        if (!atualizado) return res.status(409).json({ success: false, message: 'Este pedido já foi analisado.' });
+
+        if (decisao === 'aprovado') {
+            const { data: cliente, error: clienteError } = await supabase
+                .from('clientes')
+                .select('telefone, nome')
+                .eq('id', agendamento.cliente_id)
+                .maybeSingle();
+            if (clienteError || !cliente?.telefone) {
+                await supabase.from('agendamentos').update({ status_aprovacao: 'pendente' }).eq('id', id).eq('status_aprovacao', 'aprovado');
+                throw clienteError || new Error('Telefone do cliente indisponível.');
+            }
+            const resultadoStatus = await atualizarStatusCliente(cliente.telefone, 'treinamento_agendado', {}, { enviarNotificacao: false });
+            if (!resultadoStatus?.success) {
+                await supabase.from('agendamentos').update({ status_aprovacao: 'pendente' }).eq('id', id).eq('status_aprovacao', 'aprovado');
+                throw new Error('Não foi possível atualizar a etapa do cliente; o pedido voltou para pendente.');
+            }
+
+            const [ano, mes, dia] = String(agendamento.data_agendamento || '').slice(0, 10).split('-');
+            const dataFormatada = ano && mes && dia ? `${dia}/${mes}/${ano}` : 'data a confirmar';
+            const horaFormatada = String(agendamento.hora_agendamento || '').slice(0, 5) || 'horário a confirmar';
+            const mensagem = `🎯 Olá ${cliente.nome || 'Cliente'}! Seu treinamento foi confirmado pela equipe GetVisa.\n\n📅 Data: ${dataFormatada}\n🕒 Horário: ${horaFormatada}\n📍 Modalidade: ${agendamento.local_agendamento || 'a confirmar'}\n\nEstamos com você nessa preparação!`;
+            var notificacaoEnviada = await enviarWhatsApp(cliente.telefone, mensagem, true);
+        }
+
+        return res.json({
+            success: true,
+            message: decisao === 'aprovado'
+                ? (notificacaoEnviada ? 'Pedido aprovado e cliente notificado por WhatsApp.' : 'Pedido aprovado e etapa atualizada, mas o WhatsApp não foi enviado. Avise o cliente manualmente.')
+                : 'Pedido rejeitado.',
+            data: atualizado
+        });
+    } catch (error) {
+        console.error('Erro ao analisar pedido de treinamento:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível concluir a análise do pedido.' });
+    }
+});
+
+// Formulário público: identidade do cliente vem exclusivamente do token assinado.
+app.post('/api/agendar-treinamento-publico', limitarPedidoTreinamento, async (req, res) => {
+    try {
+        const claims = verificarTokenTreinamento(req.body?.token);
+        if (!claims) return res.status(401).json({ success: false, message: 'Link inválido ou expirado. Solicite um novo link à equipe.' });
+
+        const { tipo, data, horario } = req.body || {};
+        const tiposValidos = ['Online', 'Presencial'];
+        const horariosValidos = ['08:00', '09:00', '10:00', '11:00', '14:00', '15:00', '16:00', '17:00'];
+        const dataValida = typeof data === 'string'
+            && /^\d{4}-\d{2}-\d{2}$/.test(data)
+            && !Number.isNaN(Date.parse(`${data}T00:00:00Z`))
+            && new Date(`${data}T00:00:00Z`).toISOString().slice(0, 10) === data;
+        const partesAgoraSP = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'America/Sao_Paulo',
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+        }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
+        const hojeSP = `${partesAgoraSP.year}-${partesAgoraSP.month}-${partesAgoraSP.day}`;
+        const horarioAgoraSP = `${partesAgoraSP.hour}:${partesAgoraSP.minute}`;
+        const dataHoraPassada = dataValida && horariosValidos.includes(horario)
+            && `${data}T${horario}` <= `${hojeSP}T${horarioAgoraSP}`;
+        if (!tiposValidos.includes(tipo) || !dataValida || data < hojeSP || dataHoraPassada || !horariosValidos.includes(horario)) {
+            return res.status(400).json({ success: false, message: 'Escolha um tipo válido e uma data e horário futuros para o treinamento.' });
+        }
+
+        const tokenMarker = `[LINKREF:${claims.jti}]`;
+        const jti = claims.jti;
+        const agendamentoId = `${jti.slice(0, 8)}-${jti.slice(8, 12)}-${jti.slice(12, 16)}-${jti.slice(16, 20)}-${jti.slice(20)}`;
+        const { data: tokenUsado, error: tokenError } = await supabase
+            .from('agendamentos')
+            .select('id')
+            .like('observacoes', `%${tokenMarker}%`)
+            .limit(1)
+            .maybeSingle();
+        if (tokenError) throw tokenError;
+        if (tokenUsado) return res.status(409).json({ success: false, message: 'Este link já foi utilizado. Aguarde a equipe ou solicite um novo link.' });
+
+        const { data: pendente, error: pendenteError } = await supabase
+            .from('agendamentos')
+            .select('id')
+            .eq('cliente_id', claims.sub)
+            .eq('atividade', 'Treinamento')
+            .eq('status_aprovacao', 'pendente')
+            .limit(1)
+            .maybeSingle();
+        if (pendenteError) throw pendenteError;
+        if (pendente) return res.status(409).json({ success: false, message: 'Já existe um pedido de treinamento aguardando análise.' });
+
+        const { data: cliente, error: clienteError } = await supabase
+            .from('clientes')
+            .select('id')
+            .eq('id', claims.sub)
+            .maybeSingle();
+        if (clienteError) throw clienteError;
+        if (!cliente) return res.status(404).json({ success: false, message: 'Cliente não encontrado.' });
+
+        const { data: pedido, error: insertError } = await supabase
+            .from('agendamentos')
+            .insert([{
+                id: agendamentoId,
+                cliente_id: cliente.id,
+                atividade: 'Treinamento',
+                data_agendamento: data,
+                hora_agendamento: horario,
+                local_agendamento: tipo,
+                observacoes: `Pedido público de treinamento. Tipo: ${tipo}. ${tokenMarker}`,
+                concluido: false,
+                status_aprovacao: 'pendente'
+            }])
+            .select('id, atividade, data_agendamento, hora_agendamento, local_agendamento, status_aprovacao')
+            .single();
+        if (insertError?.code === '23505') {
+            return res.status(409).json({ success: false, message: 'Este link já foi utilizado. Aguarde a equipe ou solicite um novo link.' });
+        }
+        if (insertError) throw insertError;
+
+        return res.json({ success: true, message: 'Solicitação recebida e aguardando confirmação da equipe.', data: pedido });
+    } catch (error) {
+        console.error('Erro ao receber pedido público de treinamento:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível registrar o pedido. Tente novamente mais tarde.' });
+    }
+});
+
+app.post('/api/agendar-treinamento', auth.verificarApiKey, async (req, res) => {
     try {
         const { cliente_id, cliente_telefone, entrevista_id, tipo, data, horario } = req.body;
         
@@ -5569,7 +5924,8 @@ app.post('/api/agendar-treinamento', async (req, res) => {
             hora_agendamento: horario, 
             local_agendamento: tipo, 
             observacoes: `Treinamento para entrevista. Tipo: ${tipo}. Entrevista ID: ${entrevista_id || 'N/A'}`, 
-            concluido: false 
+            concluido: false,
+            status_aprovacao: 'aprovado'
         };
         
         const { data: agendamento, error } = await supabase

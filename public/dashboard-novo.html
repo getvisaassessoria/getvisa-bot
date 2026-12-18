@@ -142,13 +142,13 @@
             </div>
         </div>
         <div class="cards">
-            <a href="/agendamentos?api_key=admin123" class="card">
+            <a href="/agendamentos" class="card">
                 <span class="icon">📅</span>
                 <h3>Agendamentos</h3>
                 <p>Gerencie todos os agendamentos</p>
                 <span class="badge">Ativo</span>
             </a>
-            <a href="/painel?api_key=admin123" class="card">
+            <a href="/painel" class="card">
                 <span class="icon">👥</span>
                 <h3>Clientes</h3>
                 <p>Visualize e gerencie clientes</p>
@@ -160,7 +160,7 @@
                 <p>Envie PDF de agendamento</p>
                 <span class="badge laranja">Equipe</span>
             </a>
-            <a href="/painel-reenvios?api_key=admin123" class="card com-badge" id="cardReenvios">
+            <a href="/painel-reenvios" class="card com-badge" id="cardReenvios">
                 <span class="contador" id="badgeReenvios" style="display:none;">0</span>
                 <span class="icon">⚠️</span>
                 <h3>Reenvios DS-160</h3>
@@ -171,63 +171,101 @@
         <div class="footer">GetVisa Assessoria - Sistema de Gestão v2.0</div>
     </div>
     <script>
-        const API_KEY = 'admin123';
-        async function carregarEstatisticas() {
-            try {
-                const respClientes = await fetch('/api/clientes/listar?api_key=' + API_KEY);
-                const dataClientes = await respClientes.json();
-                document.getElementById('totalClientes').textContent = dataClientes.clientes?.length || 0;
-                const respAgendamentos = await fetch('/api/agendamentos?api_key=' + API_KEY);
-                const dataAgendamentos = await respAgendamentos.json();
-                document.getElementById('totalAgendamentos').textContent = dataAgendamentos.agendamentos?.length || 0;
-                try {
-                    const respFormularios = await fetch('/api/formularios/ds160/count?api_key=' + API_KEY);
-                    const dataFormularios = await respFormularios.json();
-                    document.getElementById('totalFormularios').textContent = dataFormularios.count || 0;
-                } catch (error) {
-                    console.error('❌ Erro ao carregar formulários:', error);
-                    document.getElementById('totalFormularios').textContent = 0;
-                }
-            } catch (error) {
-                console.error('❌ Erro ao carregar estatísticas:', error);
-            }
+
+       async function carregarEstatisticas() {
+    try {
+        const respClientes = await fetch('/api/clientes/listar', {
+            credentials: 'include'
+        });
+        if (!respClientes.ok) {
+            throw new Error(`Erro ao carregar clientes: ${respClientes.status}`);
         }
+
+        const dataClientes = await respClientes.json();
+        document.getElementById('totalClientes').textContent =
+            dataClientes.clientes?.length || 0;
+
+        const respAgendamentos = await fetch('/api/agendamentos', {
+            credentials: 'include'
+        });
+        if (!respAgendamentos.ok) {
+            throw new Error(`Erro ao carregar agendamentos: ${respAgendamentos.status}`);
+        }
+
+        const dataAgendamentos = await respAgendamentos.json();
+        document.getElementById('totalAgendamentos').textContent =
+            dataAgendamentos.agendamentos?.length || 0;
+
+        try {
+            const respFormularios = await fetch('/api/formularios/ds160/count', {
+                credentials: 'include'
+            });
+            if (!respFormularios.ok) {
+                throw new Error(`Erro ao carregar formulários: ${respFormularios.status}`);
+            }
+
+            const dataFormularios = await respFormularios.json();
+            document.getElementById('totalFormularios').textContent =
+                dataFormularios.count || 0;
+        } catch (error) {
+            console.error('Erro ao carregar formulários:', error);
+            document.getElementById('totalFormularios').textContent = 0;
+        }
+    } catch (error) {
+        console.error('Erro ao carregar estatísticas:', error);
+    }
+}
 
                 // ============================================================
         // Carrega contador de reenvios pendentes (badge vermelho)
         // ============================================================
         async function carregarReenviosPendentes() {
-            try {
-                const resp = await fetch('/api/admin/reenvios/count?api_key=admin123');
-                const data = await resp.json();
+    try {
+        const resp = await fetch('/api/admin/reenvios/count', {
+            credentials: 'include'
+        });
 
-                if (data.success && data.count > 0) {
-                    const badge = document.getElementById('badgeReenvios');
-                    const card = document.getElementById('cardReenvios');
-
-                    badge.textContent = data.count;
-                    badge.style.display = 'block';
-
-                    if (card) card.classList.add('alerta');
-                }
-            } catch (error) {
-                // Silencioso — se der erro, só não mostra o badge
-                console.error('Erro ao carregar reenvios pendentes:', error);
-            }
+        if (!resp.ok) {
+            throw new Error(`Erro ao carregar reenvios: ${resp.status}`);
         }
+
+        const data = await resp.json();
+
+        if (data.success && data.count > 0) {
+            const badge = document.getElementById('badgeReenvios');
+            const card = document.getElementById('cardReenvios');
+
+            badge.textContent = data.count;
+            badge.style.display = 'block';
+
+            if (card) card.classList.add('alerta');
+        }
+    } catch (error) {
+        console.error('Erro ao carregar reenvios pendentes:', error);
+    }
+}
 
 
         async function sair() {
-            if (confirm('Deseja realmente sair?')) {
-                try { await fetch('/api/admin/logout', { method: 'POST' }); } catch (e) {}
-                sessionStorage.removeItem('adminKey');
-                window.location.href = '/login';
-            }
-        }
-                document.addEventListener('DOMContentLoaded', () => {
-            carregarEstatisticas();
-            carregarReenviosPendentes();
+    if (!confirm('Deseja realmente sair?')) return;
+
+    try {
+        await fetch('/api/admin/logout', {
+            method: 'POST',
+            credentials: 'include'
         });
+    } catch (error) {
+        console.error('Erro ao encerrar sessão:', error);
+    }
+
+    window.location.replace('/login');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    carregarEstatisticas();
+    carregarReenviosPendentes();
+});
+
     </script>
 </body>
 </html>

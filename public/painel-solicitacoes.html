@@ -195,7 +195,7 @@
     <div class="header">
         <h1>✏️ Solicitações de Alteração</h1>
         <div class="acoes">
-            <a href="/dashboard?api_key=admin123">← Voltar ao Dashboard</a>
+            <a href="/dashboard">← Voltar ao Dashboard</a>
         </div>
     </div>
 
@@ -231,7 +231,6 @@
     </div>
 
     <script>
-        const API_KEY = new URLSearchParams(window.location.search).get('api_key') || 'admin123';
         let statusAtual = 'pendente';
         let solicitacoesAtuais = [];
         let acaoPendente = null;
@@ -239,7 +238,7 @@
 
         async function carregarSolicitacoes() {
             try {
-                const resp = await fetch(`/api/admin/solicitacoes-campo?status=${statusAtual}&api_key=${API_KEY}`);
+                const resp = await fetch(`/api/admin/solicitacoes-campo?status=${statusAtual}`);
                 const data = await resp.json();
 
                 if (!data.success) {
@@ -258,7 +257,7 @@
 
         async function atualizarContador() {
             try {
-                const resp = await fetch(`/api/admin/solicitacoes-campo/count?api_key=${API_KEY}`);
+                const resp = await fetch(`/api/admin/solicitacoes-campo/count`);
                 const data = await resp.json();
                 if (data.success) {
                     document.getElementById('contador').textContent = 
@@ -437,8 +436,8 @@
 
             try {
                 const endpoint = acaoPendente === 'aprovar' 
-                    ? `/api/admin/solicitacoes-campo/${idPendente}/aprovar?api_key=${API_KEY}`
-                    : `/api/admin/solicitacoes-campo/${idPendente}/rejeitar?api_key=${API_KEY}`;
+                    ? `/api/admin/solicitacoes-campo/${idPendente}/aprovar`
+                    : `/api/admin/solicitacoes-campo/${idPendente}/rejeitar`;
 
                 const resp = await fetch(endpoint, {
                     method: 'POST',
