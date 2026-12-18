@@ -326,12 +326,15 @@
             const alertaHtml = s.alerta_mensagem 
                 ? `<div class="alerta-complexidade">${escapar(s.alerta_mensagem)}</div>` 
                 : '';
+            const casvData = s.agendamentos?.casv?.data ? escapar(s.agendamentos.casv.data) : 'não cadastrada';
+            const entrevistaData = s.agendamentos?.entrevista?.data ? escapar(s.agendamentos.entrevista.data) : 'não cadastrada';
+            const contextoAgendamento = `<div class="motivo-box"><strong>Datas cadastradas:</strong> CASV: ${casvData} · Entrevista: ${entrevistaData}</div>`;
 
             let acoesHtml = '';
             if (s.status === 'pendente') {
                 acoesHtml = `
                     <button class="btn btn-aprovar" onclick="abrirModalAprovar('${s.id}')">
-                        ✅ Aprovar e aplicar
+                        ✅ Registrar análise
                     </button>
                     <button class="btn btn-rejeitar" onclick="abrirModalRejeitar('${s.id}')">
                         ❌ Rejeitar
@@ -371,6 +374,7 @@
                         </div>
                     ` : ''}
 
+                    ${contextoAgendamento}
                     ${alertaHtml}
 
                     ${s.observacao_especialista ? `
@@ -392,12 +396,12 @@
         function abrirModalAprovar(id) {
             idPendente = id;
             acaoPendente = 'aprovar';
-            document.getElementById('modalTitulo').textContent = '✅ Aprovar alteração';
-            document.getElementById('modalDesc').textContent = 'A mudança será aplicada no formulário do cliente imediatamente e ele será notificado.';
-            document.getElementById('modalObservacao').placeholder = 'Observação (opcional)...';
+            document.getElementById('modalTitulo').textContent = '✅ Registrar análise';
+            document.getElementById('modalDesc').textContent = 'Registre a orientação da equipe. Esta ação não altera o DS-160 nem o perfil de agendamento.';
+            document.getElementById('modalObservacao').placeholder = 'Orientação ao cliente (obrigatória)...';
             document.getElementById('modalObservacao').value = '';
             document.getElementById('btnConfirmarModal').className = 'btn btn-confirmar-aprovar';
-            document.getElementById('btnConfirmarModal').textContent = '✅ Aprovar e aplicar';
+            document.getElementById('btnConfirmarModal').textContent = '✅ Registrar análise';
             document.getElementById('modalAcao').classList.add('ativo');
         }
 
@@ -425,8 +429,8 @@
             const btn = document.getElementById('btnConfirmarModal');
             const observacao = document.getElementById('modalObservacao').value.trim();
 
-            if (acaoPendente === 'rejeitar' && !observacao) {
-                alert('Informe o motivo da rejeição.');
+            if (!observacao) {
+                alert(acaoPendente === 'rejeitar' ? 'Informe o motivo da rejeição.' : 'Registre a orientação da equipe.');
                 return;
             }
 

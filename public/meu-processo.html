@@ -468,8 +468,7 @@
             <div class="card">
                 <h3>✏️ Precisa corrigir alguma informação?</h3>
                 <p style="color:#666; font-size:14px; margin-bottom:15px;">
-                    Se você identificou algum dado errado no seu DS-160, pode solicitar a correção
-                    aqui mesmo. Nossa equipe vai analisar e aprovar rapidamente.
+                    Solicite a análise da equipe antes de qualquer providência. Nada será alterado automaticamente.
                 </p>
 
                 <div class="acoes-rapidas">
@@ -495,6 +494,16 @@
             <p class="desc">Selecione o campo que você quer corrigir e informe o valor correto.</p>
 
             <div class="msg-feedback" id="feedbackModal"></div>
+
+            <div class="aviso ativo" style="display:block; margin-bottom:18px;">
+                <strong>Antes de solicitar:</strong> o DS-160 enviado não pode ser editado; pode ser necessário preencher outro. O perfil aceita uma única atualização do número do DS-160.
+                <div id="contextoAgendamentoCorrecao" style="margin-top:8px;"></div>
+                <div id="alertaPrazoAgendamento" style="display:none; margin-top:8px;"></div>
+            </div>
+            <label style="display:flex; gap:8px; align-items:flex-start; margin:0 0 16px; font-size:13px; color:#555;">
+                <input type="checkbox" id="confirmouAvisos" style="margin-top:3px;">
+                <span>Li e entendi. A equipe analisará meu caso antes de orientar qualquer alteração.</span>
+            </label>
 
             <div class="field">
                 <label>Qual campo você quer corrigir? *</label>
@@ -1009,6 +1018,8 @@ function renderizarProcesso() {
         function abrirModalCorrecao() {
             const modal = document.getElementById('modalCorrecao');
             modal.classList.add('ativo');
+            atualizarAvisosAgendamento();
+            document.getElementById('confirmouAvisos').checked = false;
 
             document.getElementById('selectCampo').value = '';
             document.getElementById('inputNovoValor').value = '';
@@ -1024,6 +1035,50 @@ function renderizarProcesso() {
 
         function fecharModalCorrecao() {
             document.getElementById('modalCorrecao').classList.remove('ativo');
+        }
+
+        function dataAgendamentoUTC(valor) {
+            const texto = String(valor || '').trim();
+            let partes = texto.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+            if (partes) {
+                partes = [partes[0], partes[1], partes[2], partes[3]];
+            } else {
+                const br = texto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+                if (!br) return null;
+                partes = [texto, br[3], br[2].padStart(2, '0'), br[1].padStart(2, '0')];
+            }
+            const ano = Number(partes[1]);
+            const mes = Number(partes[2]);
+            const dia = Number(partes[3]);
+            const data = new Date(Date.UTC(ano, mes - 1, dia));
+            if (data.getUTCFullYear() !== ano || data.getUTCMonth() !== mes - 1 || data.getUTCDate() !== dia) return null;
+            return data.getTime();
+        }
+
+        function atualizarAvisosAgendamento() {
+            const ag = dadosProcesso?.agendamentos || {};
+            const resumo = document.getElementById('contextoAgendamentoCorrecao');
+            const alerta = document.getElementById('alertaPrazoAgendamento');
+            const dataCasvTexto = ag.casv?.data || '';
+            const dataEntrevistaTexto = ag.entrevista?.data || '';
+            const casv = dataCasvTexto ? `CASV: ${escapar(dataCasvTexto)}` : 'CASV: sem data cadastrada';
+            const entrevista = dataEntrevistaTexto ? `Entrevista: ${escapar(dataEntrevistaTexto)}` : 'Entrevista: sem data cadastrada';
+            resumo.innerHTML = `<strong>Datas cadastradas:</strong> ${casv} · ${entrevista}`;
+
+            const agora = new Date();
+            const hojeUTC = Date.UTC(agora.getFullYear(), agora.getMonth(), agora.getDate());
+            const avisos = [];
+            for (const [rotulo, valor] of [['CASV', dataCasvTexto], ['Entrevista', dataEntrevistaTexto]]) {
+                const dataUTC = dataAgendamentoUTC(valor);
+                if (dataUTC === null) continue;
+                const dias = Math.round((dataUTC - hojeUTC) / 86400000);
+                if (dias >= 0 && dias <= 5) {
+                    const quando = dias === 0 ? 'é hoje' : `está em ${dias} dia${dias === 1 ? '' : 's'}`;
+                    avisos.push(`<strong>Atenção:</strong> seu ${rotulo} ${quando}. A GetVisa usa uma margem de segurança de 5 dias corridos; a equipe avaliará seu caso antes de orientar qualquer alteração.`);
+                }
+            }
+            alerta.innerHTML = avisos.join('<br>');
+            alerta.style.display = avisos.length ? 'block' : 'none';
         }
 
         async function aoSelecionarCampo() {
@@ -1062,11 +1117,17 @@ function renderizarProcesso() {
             const campo = document.getElementById('selectCampo').value;
             const valorNovo = document.getElementById('inputNovoValor').value.trim();
             const motivo = document.getElementById('inputMotivo').value.trim();
+            const confirmouAvisos = document.getElementById('confirmouAvisos').checked;
             const feedback = document.getElementById('feedbackModal');
             const btn = document.getElementById('btnEnviarSolicitacao');
 
             feedback.classList.remove('ativo', 'sucesso', 'erro');
 
+            if (!confirmouAvisos) {
+                feedback.textContent = 'Confirme que leu os avisos antes de enviar.';
+                feedback.classList.add('ativo', 'erro');
+                return;
+            }
             if (!campo) {
                 feedback.textContent = 'Selecione um campo.';
                 feedback.classList.add('ativo', 'erro');
@@ -1083,6 +1144,12 @@ function renderizarProcesso() {
                 return;
             }
 
+            if (!document.getElementById('confirmouAvisos').checked) {
+                feedback.textContent = 'Confirme que leu o aviso antes de enviar sua solicitação.';
+                feedback.classList.add('ativo', 'erro');
+                return;
+            }
+
             btn.disabled = true;
             btn.textContent = 'Enviando...';
 
@@ -1094,7 +1161,7 @@ function renderizarProcesso() {
                         'Content-Type': 'application/json',
                         'Authorization': `Bearer ${token}`
                     },
-                    body: JSON.stringify({ campo, valor_novo: valorNovo, motivo })
+                    body: JSON.stringify({ campo, valor_novo: valorNovo, motivo, confirmou_avisos: confirmouAvisos })
                 });
 
                 const data = await resp.json();
@@ -1144,7 +1211,7 @@ function renderizarProcesso() {
                     const statusClass = s.status;
                     const statusLabel = {
                         'pendente': '⏳ Em análise',
-                        'aprovada': '✅ Aprovada',
+                        'aprovada': '✅ Análise concluída',
                         'rejeitada': '❌ Rejeitada'
                     }[s.status] || s.status;
 

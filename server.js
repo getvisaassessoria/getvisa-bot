@@ -3511,7 +3511,10 @@ app.post('/api/portal/solicitar-alteracao-campo', async (req, res) => {
             return res.status(401).json({ success: false, message: 'Sessão expirada' });
         }
 
-        const { campo, valor_novo, motivo } = req.body || {};
+        const { campo, valor_novo, motivo, confirmou_avisos } = req.body || {};
+        if (confirmou_avisos !== true) {
+            return res.status(400).json({ success: false, message: 'É necessário confirmar a leitura dos avisos.' });
+        }
         if (!campo || !valor_novo) {
             return res.status(400).json({ success: false, message: 'Campo e valor novo são obrigatórios' });
         }
@@ -3665,6 +3668,18 @@ app.get('/api/admin/solicitacoes-campo', auth.verificarAdmin, async (req, res) =
                     .select('id, nome, telefone, email')
                     .eq('id', s.id_cliente)
                     .maybeSingle();
+                let agendamentos = null;
+                if (cliente?.telefone) {
+                    const { data: etapa } = await supabase
+                        .from('etapas_processo')
+                        .select('dados_casv, dados_entrevista')
+                        .eq('cliente_telefone', cliente.telefone)
+                        .maybeSingle();
+                    agendamentos = {
+                        casv: etapa?.dados_casv || null,
+                        entrevista: etapa?.dados_entrevista || null
+                    };
+                }
 
                 return {
                     id: s.id,
@@ -3679,6 +3694,7 @@ app.get('/api/admin/solicitacoes-campo', auth.verificarAdmin, async (req, res) =
                     alerta_mensagem: mensagemAlerta(s.alerta_complexidade),
                     created_at: s.created_at,
                     tratado_em: s.tratado_em,
+                    agendamentos,
                     cliente: cliente || null
                 };
             })
@@ -3706,143 +3722,73 @@ app.get('/api/admin/solicitacoes-campo/count', auth.verificarAdmin, async (req, 
     }
 });
 
-// Aprovar solicitação → aplica mudança no form
+// Registrar a análise da equipe — não altera automaticamente o DS-160 nem o perfil de agendamento.
 app.post('/api/admin/solicitacoes-campo/:id/aprovar', auth.verificarAdmin, async (req, res) => {
     try {
         const { id } = req.params;
-        const { observacao } = req.body || {};
+        const observacao = String(req.body?.observacao || '').trim();
+        if (!observacao) {
+            return res.status(400).json({ success: false, message: 'Registre a orientação da equipe antes de concluir a análise.' });
+        }
 
-        // 1. Busca a solicitação
-        const { data: sol } = await supabase
+        const { data: sol, error: buscaError } = await supabase
             .from('solicitacoes_alteracao_campo')
             .select('*')
             .eq('id', id)
             .maybeSingle();
-
-        if (!sol) return res.status(404).json({ success: false, message: 'Solicitação não encontrada' });
+        if (buscaError) throw buscaError;
+        if (!sol) return res.status(404).json({ success: false, message: 'Solicitação não encontrada.' });
         if (sol.status !== 'pendente') {
-            return res.status(400).json({ success: false, message: 'Solicitação já foi tratada' });
+            return res.status(409).json({ success: false, message: 'Solicitação já foi analisada.' });
         }
 
-        // 2. Busca o form atual
-        const { data: formAtual } = await supabase
-            .from('form_ds160')
-            .select('id, dados_formulario')
-            .eq('id_cliente', sol.id_cliente)
-            .maybeSingle();
-
-        if (!formAtual) return res.status(404).json({ success: false, message: 'Formulário não encontrado' });
-
-        // 3. Aplica a alteração no JSONB
-        const dadosNovos = { ...(formAtual.dados_formulario || {}) };
-        const valorAntigoReal = dadosNovos[sol.campo];
-        dadosNovos[sol.campo] = sol.valor_novo;
-
-        // 4. Adiciona no histórico interno (apêndice)
-        if (!dadosNovos.__historico_alteracoes) dadosNovos.__historico_alteracoes = [];
-        dadosNovos.__historico_alteracoes.push({
-            campo: sol.campo,
-            campo_label: CAMPOS_EDITAVEIS[sol.campo]?.label || sol.campo,
-            de: valorAntigoReal || '',
-            para: sol.valor_novo,
-            motivo: sol.motivo || '',
-            aprovado_em: new Date().toISOString(),
-            observacao_especialista: observacao || ''
-        });
-
-        // 5. Atualiza form_ds160
-        const { error: updateError } = await supabase
-            .from('form_ds160')
-            .update({
-                dados_formulario: dadosNovos,
-                updated_at: new Date().toISOString()
-            })
-            .eq('id', formAtual.id);
-
-        if (updateError) {
-            console.error('Erro ao aplicar alteração:', updateError);
-            return res.status(500).json({ success: false, message: 'Erro ao aplicar alteração' });
-        }
-
-        // 6. Atualiza status da solicitação
-        await supabase
+        const { data: atualizado, error: updateError } = await supabase
             .from('solicitacoes_alteracao_campo')
             .update({
                 status: 'aprovada',
-                observacao_especialista: observacao || '',
+                observacao_especialista: observacao,
                 tratado_em: new Date().toISOString(),
                 tratado_por: 'admin',
                 updated_at: new Date().toISOString()
             })
-            .eq('id', id);
+            .eq('id', id)
+            .eq('status', 'pendente')
+            .select('id')
+            .maybeSingle();
+        if (updateError) throw updateError;
+        if (!atualizado) return res.status(409).json({ success: false, message: 'Solicitação já foi analisada.' });
 
-        // 7. Notifica cliente (não bloqueia resposta)
-        try {
-            const { data: cliente } = await supabase
-                .from('clientes')
-                .select('nome, telefone, email')
-                .eq('id', sol.id_cliente)
-                .maybeSingle();
+        const { data: cliente } = await supabase
+            .from('clientes')
+            .select('nome, telefone, email')
+            .eq('id', sol.id_cliente)
+            .maybeSingle();
+        const nome = cliente?.nome?.split(' ')[0] || 'Cliente';
+        const labelCampo = CAMPOS_EDITAVEIS[sol.campo]?.label || sol.campo;
+        const htmlEscape = (value) => String(value ?? '').replace(/[&<>"']/g, ch => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[ch]));
 
-            const nome = cliente?.nome?.split(' ')[0] || 'Cliente';
-            const labelCampo = CAMPOS_EDITAVEIS[sol.campo]?.label || sol.campo;
-
-            // WhatsApp cliente
+        const msgWhats = `📋 *Análise da sua solicitação*\n\nOlá ${nome}! A equipe analisou seu pedido sobre *${labelCampo}*.\n\n*Orientação da equipe:* ${observacao}\n\nEsta análise não altera automaticamente o DS-160 nem o perfil de agendamento. Siga a orientação recebida antes de fazer qualquer mudança.`;
+        if (cliente?.telefone) {
+            try { await enviarWhatsApp(cliente.telefone, msgWhats); }
+            catch (e) { console.error('Erro ao notificar cliente por WhatsApp:', e); }
+        }
+        if (cliente?.email) {
             try {
-                const msgWhats = `✅ *Alteração aprovada!*\n\nOlá ${nome}!\n\nSua solicitação para alterar *${labelCampo}* foi aprovada.\n\n📌 De: ${valorAntigoReal || '(vazio)'}\n📌 Para: ${sol.valor_novo}\n\n✏️ Seu formulário foi atualizado automaticamente.\n\n📊 Acompanhe: https://app.getvisa.com.br/meu-processo`;
-                await enviarWhatsApp(cliente.telefone, msgWhats);
-            } catch (e) { console.error('Erro WhatsApp cliente aprovação:', e); }
-
-            // Email cliente
-            try {
-                if (cliente?.email) {
-                    await resend.emails.send({
-                        from: 'GetVisa <contato@getvisa.com.br>',
-                        to: cliente.email,
-                        subject: `✅ Alteração aprovada - ${labelCampo}`,
-                        html: `<h2 style="color:#16a34a;">✅ Alteração aprovada!</h2>
-                               <p>Olá ${nome},</p>
-                               <p>Sua solicitação de alteração foi <strong>aprovada</strong>.</p>
-                               <table style="border-collapse:collapse;margin:15px 0;">
-                                   <tr><td style="padding:5px 15px 5px 0;"><strong>Campo:</strong></td><td>${labelCampo}</td></tr>
-                                   <tr><td style="padding:5px 15px 5px 0;"><strong>De:</strong></td><td>${valorAntigoReal || '(vazio)'}</td></tr>
-                                   <tr><td style="padding:5px 15px 5px 0;"><strong>Para:</strong></td><td>${sol.valor_novo}</td></tr>
-                                   ${observacao ? `<tr><td style="padding:5px 15px 5px 0;"><strong>Observação:</strong></td><td>${observacao}</td></tr>` : ''}
-                               </table>
-                               <p>Seu formulário foi atualizado automaticamente.</p>
-                               <p>📊 <a href="https://app.getvisa.com.br/meu-processo">Acessar portal</a></p>`
-                    });
-                }
-            } catch (e) { console.error('Erro email cliente aprovação:', e); }
-
-            // Notifica equipe
-            try {
-                const emailEquipe = process.env.EMAIL_DESTINO_EQUIPE || 'contato@getvisa.com.br';
                 await resend.emails.send({
                     from: 'GetVisa <contato@getvisa.com.br>',
-                    to: emailEquipe,
-                    subject: `✅ Alteração aplicada - ${cliente?.nome || 'Cliente'} (${labelCampo})`,
-                    html: `<h3 style="color:#16a34a;">✅ Alteração aplicada com sucesso</h3>
-                           <ul>
-                               <li><strong>Cliente:</strong> ${cliente?.nome}</li>
-                               <li><strong>Campo:</strong> ${labelCampo}</li>
-                               <li><strong>De:</strong> ${valorAntigoReal || '(vazio)'}</li>
-                               <li><strong>Para:</strong> ${sol.valor_novo}</li>
-                               ${observacao ? `<li><strong>Observação:</strong> ${observacao}</li>` : ''}
-                           </ul>
-                           <p>Formulário DS-160 atualizado no sistema.</p>`
+                    to: cliente.email,
+                    subject: `Análise da solicitação - ${labelCampo}`,
+                    html: `<h2>Análise da sua solicitação</h2><p>Olá ${htmlEscape(nome)},</p><p>A equipe analisou seu pedido sobre <strong>${htmlEscape(labelCampo)}</strong>.</p><p><strong>Orientação da equipe:</strong><br>${htmlEscape(observacao).replace(/\n/g, '<br>')}</p><p>A análise não altera automaticamente o DS-160 nem o perfil de agendamento. Siga a orientação recebida antes de fazer qualquer mudança.</p><p><a href="https://app.getvisa.com.br/meu-processo">Acessar o portal</a></p>`
                 });
-            } catch (e) { console.error('Erro email equipe aprovação:', e); }
-        } catch (notifError) {
-            console.error('Erro geral notificação aprovação:', notifError);
+            } catch (e) { console.error('Erro ao notificar cliente por e-mail:', e); }
         }
 
-        console.log(`✅ Solicitação ${id} aprovada — campo ${sol.campo} atualizado`);
-        res.json({ success: true, message: 'Alteração aplicada e cliente notificado' });
-
+        return res.json({ success: true, message: 'Análise registrada; o DS-160 não foi alterado automaticamente.' });
     } catch (error) {
-        console.error('Erro em /aprovar:', error);
-        res.status(500).json({ success: false, error: error.message });
+        console.error('Erro ao registrar análise da solicitação:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível concluir a análise.' });
     }
 });
 
