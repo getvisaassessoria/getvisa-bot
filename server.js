@@ -5696,6 +5696,109 @@ app.post('/api/admin/clientes/:id/confirmar-falta-casv', auth.verificarAdmin, as
     }
 });
 
+// Controle auditável do histórico de alterações e do uso único do número DS-160.
+function validarUuidDs160(valor) {
+    return /^[0-9a-f-]{36}$/i.test(String(valor || ''));
+}
+
+app.get('/api/admin/clientes/:id/ds160-controle', auth.verificarAdmin, async (req, res) => {
+    try {
+        const clienteId = String(req.params.id || '');
+        if (!validarUuidDs160(clienteId)) return res.status(400).json({ success: false, message: 'Cliente inválido.' });
+        const [historicoRes, alteracoesRes, perfilRes] = await Promise.all([
+            supabase.from('ds160_historico_verificacao').select('*').eq('id_cliente', clienteId).maybeSingle(),
+            supabase.from('ds160_alteracoes_concluidas').select('*').eq('id_cliente', clienteId).order('concluida_em', { ascending: false }),
+            supabase.from('ds160_atualizacoes_perfil').select('*').eq('id_cliente', clienteId).maybeSingle()
+        ]);
+        const erro = historicoRes.error || alteracoesRes.error || perfilRes.error;
+        if (erro) throw erro;
+        return res.json({ success: true, historico: historicoRes.data || null, alteracoes: alteracoesRes.data || [], atualizacao_perfil: perfilRes.data || null });
+    } catch (error) {
+        console.error('Erro ao consultar controle DS-160:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível consultar o controle DS-160.' });
+    }
+});
+
+app.post('/api/admin/clientes/:id/ds160-controle/verificar-historico', auth.verificarAdmin, async (req, res) => {
+    try {
+        const clienteId = String(req.params.id || '');
+        const houveAlteracao = req.body?.houve_alteracao_anterior;
+        if (!validarUuidDs160(clienteId)) return res.status(400).json({ success: false, message: 'Cliente inválido.' });
+        if (typeof houveAlteracao !== 'boolean') return res.status(400).json({ success: false, message: 'Informe se houve alteração concluída anteriormente.' });
+        const { data: cliente, error: clienteError } = await supabase.from('clientes').select('id').eq('id', clienteId).maybeSingle();
+        if (clienteError) throw clienteError;
+        if (!cliente) return res.status(404).json({ success: false, message: 'Cliente não encontrado.' });
+        const agora = new Date().toISOString();
+        const { data, error } = await supabase.from('ds160_historico_verificacao').upsert({
+            id_cliente: clienteId,
+            houve_alteracao_anterior: houveAlteracao,
+            verificado_em: agora,
+            verificado_por: 'equipe',
+            observacao: String(req.body?.observacao || '').trim()
+        }, { onConflict: 'id_cliente' }).select('*').single();
+        if (error) throw error;
+        if (houveAlteracao) {
+            const { data: existente, error: buscaError } = await supabase.from('ds160_alteracoes_concluidas')
+                .select('id').eq('id_cliente', clienteId).eq('origem', 'historico_anterior').limit(1).maybeSingle();
+            if (buscaError) throw buscaError;
+            if (!existente) {
+                const { error: legadoError } = await supabase.from('ds160_alteracoes_concluidas').insert({
+                    id_cliente: clienteId, campos: ['historico_anterior'], observacao: 'Alteração concluída anterior à implantação deste controle.', origem: 'historico_anterior', concluida_por: 'equipe'
+                });
+                if (legadoError) throw legadoError;
+            }
+        }
+        return res.json({ success: true, message: 'Histórico DS-160 registrado.', historico: data });
+    } catch (error) {
+        console.error('Erro ao registrar verificação do histórico DS-160:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível registrar o histórico DS-160.' });
+    }
+});
+
+app.post('/api/admin/clientes/:id/ds160-controle/alteracao-concluida', auth.verificarAdmin, async (req, res) => {
+    try {
+        const clienteId = String(req.params.id || '');
+        const campos = Array.isArray(req.body?.campos) ? [...new Set(req.body.campos.map(v => String(v || '').trim()).filter(Boolean))] : [];
+        const observacao = String(req.body?.observacao || '').trim();
+        if (!validarUuidDs160(clienteId)) return res.status(400).json({ success: false, message: 'Cliente inválido.' });
+        if (!campos.length || campos.length > 30) return res.status(400).json({ success: false, message: 'Informe de 1 a 30 campos alterados.' });
+        if (!observacao) return res.status(400).json({ success: false, message: 'Descreva a alteração concluída.' });
+        const { data: historico, error: histError } = await supabase.from('ds160_historico_verificacao')
+            .select('houve_alteracao_anterior').eq('id_cliente', clienteId).maybeSingle();
+        if (histError) throw histError;
+        if (!historico) return res.status(409).json({ success: false, message: 'Verifique primeiro se houve alteração anterior no DS-160.' });
+        const { data, error } = await supabase.from('ds160_alteracoes_concluidas').insert({
+            id_cliente: clienteId, campos, observacao, origem: 'equipe', concluida_por: 'equipe'
+        }).select('*').single();
+        if (error) throw error;
+        return res.json({ success: true, message: 'Alteração concluída registrada. Foi gerado um novo DS-160 e número.', alteracao: data });
+    } catch (error) {
+        console.error('Erro ao registrar alteração concluída do DS-160:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível registrar a alteração concluída.' });
+    }
+});
+
+app.post('/api/admin/clientes/:id/ds160-controle/atualizacao-numero-usada', auth.verificarAdmin, async (req, res) => {
+    try {
+        const clienteId = String(req.params.id || '');
+        const alteracaoId = String(req.body?.alteracao_id || '');
+        if (!validarUuidDs160(clienteId) || !validarUuidDs160(alteracaoId)) return res.status(400).json({ success: false, message: 'Cliente ou alteração inválidos.' });
+        const { data: alteracao, error: alteracaoError } = await supabase.from('ds160_alteracoes_concluidas')
+            .select('id').eq('id', alteracaoId).eq('id_cliente', clienteId).maybeSingle();
+        if (alteracaoError) throw alteracaoError;
+        if (!alteracao) return res.status(409).json({ success: false, message: 'Registre primeiro a alteração concluída correspondente.' });
+        const { data, error } = await supabase.from('ds160_atualizacoes_perfil').insert({
+            id_cliente: clienteId, alteracao_id: alteracaoId, atualizado_por: 'equipe'
+        }).select('*').single();
+        if (error?.code === '23505') return res.status(409).json({ success: false, message: 'A atualização única do número DS-160 no perfil já foi usada.' });
+        if (error) throw error;
+        return res.json({ success: true, message: 'Uso da atualização única do número DS-160 registrado.', atualizacao_perfil: data });
+    } catch (error) {
+        console.error('Erro ao registrar atualização do número DS-160:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível registrar o uso da atualização do número.' });
+    }
+});
+
 app.get('/api/dashboard-data', auth.verificarApiKey, async (req, res) => {
     try {
         const { data: clientes, error: clientesError } = await supabase.from('clientes').select('*').order('created_at', { ascending: false });

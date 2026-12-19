@@ -280,8 +280,74 @@ function renderClientes(clientes) {
             ));
             acoes.appendChild(botaoFalta);
         }
+        const botaoDs160 = document.createElement('button');
+        botaoDs160.type = 'button';
+        botaoDs160.className = 'btn-link-treinamento';
+        botaoDs160.textContent = '🧾 Controle DS-160';
+        botaoDs160.addEventListener('click', () => controlarHistoricoDs160(cliente.id));
+        acoes.appendChild(botaoDs160);
         body.appendChild(tr);
     });
+}
+
+async function controlarHistoricoDs160(clienteId) {
+    try {
+        const base = `/api/admin/clientes/${encodeURIComponent(clienteId)}/ds160-controle`;
+        const carregar = async () => {
+            const r = await fetch(base, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } });
+            const d = await r.json();
+            if (r.status === 401) { window.location.replace('/login'); throw new Error('Sessão expirada.'); }
+            if (!r.ok || !d.success) throw new Error(d.message || 'Falha ao carregar o controle.');
+            return d;
+        };
+        let estado = await carregar();
+        const resumo = () => {
+            const verificado = estado.historico ? (estado.historico.houve_alteracao_anterior ? 'sim' : 'não') : 'não verificado';
+            const quantidade = estado.alteracoes?.length || 0;
+            const numeroUsado = estado.atualizacao_perfil ? 'SIM' : 'NÃO';
+            return `Histórico anterior: ${verificado}\nAlterações concluídas registradas: ${quantidade}\nAtualização única do número no perfil usada: ${numeroUsado}`;
+        };
+        const acao = window.prompt(`${resumo()}\n\nEscolha uma ação:\n1 = Verificar histórico anterior\n2 = Registrar alteração concluída\n3 = Marcar atualização única do número como usada\nCancelar = fechar`);
+        if (!acao) return;
+        let response;
+        if (acao.trim() === '1') {
+            const resposta = window.prompt('Já houve alguma alteração do DS-160 efetivamente concluída antes deste controle? Digite SIM ou NAO.');
+            if (!resposta || !['SIM', 'NAO', 'NÃO'].includes(resposta.trim().toUpperCase())) return;
+            const observacao = window.prompt('Observação do histórico (opcional):') || '';
+            response = await fetch(`${base}/verificar-historico`, {
+                method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({ houve_alteracao_anterior: ['SIM'].includes(resposta.trim().toUpperCase()), observacao })
+            });
+        } else if (acao.trim() === '2') {
+            if (!estado.historico) { window.alert('Verifique primeiro o histórico anterior.'); return; }
+            const camposTexto = window.prompt('Informe os campos alterados, separados por vírgula:');
+            if (!camposTexto) return;
+            const observacao = window.prompt('Descreva a alteração concluída e confirme que um novo DS-160 foi gerado:');
+            if (!observacao) return;
+            response = await fetch(`${base}/alteracao-concluida`, {
+                method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({ campos: camposTexto.split(',').map(v => v.trim()).filter(Boolean), observacao })
+            });
+        } else if (acao.trim() === '3') {
+            const maisRecente = estado.alteracoes?.[0];
+            if (!maisRecente) { window.alert('Registre primeiro uma alteração concluída.'); return; }
+            if (!window.confirm('Confirma que a única atualização do número DS-160 no perfil de agendamento foi usada agora? Esta ação não pode ser repetida.')) return;
+            response = await fetch(`${base}/atualizacao-numero-usada`, {
+                method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({ alteracao_id: maisRecente.id })
+            });
+        } else {
+            return;
+        }
+        const result = await response.json();
+        if (response.status === 401) { window.location.replace('/login'); return; }
+        if (!response.ok || !result.success) throw new Error(result.message || 'Não foi possível registrar a ação.');
+        window.alert(result.message);
+        await loadClientes();
+    } catch (error) {
+        console.error('Erro no controle DS-160:', error);
+        showAlert('❌ ' + error.message, 'error');
+    }
 }
 
 async function gerarLinkTreinamento(clienteId, botao) {
