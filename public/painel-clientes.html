@@ -38,6 +38,9 @@
         .btn-atualizar:disabled { opacity: 0.6; cursor: not-allowed; }
         .btn-link-treinamento { background: #0b7a53; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; margin-left: 5px; }
         .btn-link-treinamento:disabled { opacity: 0.6; cursor: wait; }
+        .btn-falta-casv { background: #a63b00; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; margin-top: 5px; }
+        .btn-falta-casv:hover { background: #7f2d00; }
+        .falta-casv-status { color: #8a2d00; font-size: 11px; margin-top: 5px; line-height: 1.4; }
 
         .loading { text-align: center; padding: 40px; }
         .spinner { border: 4px solid #f3f3f3; border-top: 4px solid #003366; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; margin: 0 auto; }
@@ -255,6 +258,28 @@ function renderClientes(clientes) {
         botaoLink.textContent = '🔗 Link de treinamento';
         botaoLink.addEventListener('click', () => gerarLinkTreinamento(cliente.id, botaoLink));
         acoes.appendChild(botaoLink);
+
+        if (cliente.falta_casv_confirmada) {
+            const statusFalta = document.createElement('div');
+            statusFalta.className = 'falta-casv-status';
+            const confirmadoEm = cliente.falta_casv_confirmado_em
+                ? new Date(cliente.falta_casv_confirmado_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+                : 'registrada';
+            statusFalta.textContent = `✅ Falta ao CASV confirmada em ${confirmadoEm}`;
+            acoes.appendChild(statusFalta);
+        } else if (cliente.dados_casv?.data && (cliente.dados_casv?.hora || cliente.dados_casv?.horario)) {
+            const botaoFalta = document.createElement('button');
+            botaoFalta.type = 'button';
+            botaoFalta.className = 'btn-falta-casv';
+            botaoFalta.textContent = '⚠️ Registrar falta CASV';
+            botaoFalta.addEventListener('click', () => confirmarFaltaCasv(
+                cliente.id,
+                cliente.dados_casv.data,
+                cliente.dados_casv.hora || cliente.dados_casv.horario,
+                botaoFalta
+            ));
+            acoes.appendChild(botaoFalta);
+        }
         body.appendChild(tr);
     });
 }
@@ -347,6 +372,42 @@ function mostrarLinkTreinamento(link) {
     modal.addEventListener('click', event => {
         if (event.target === modal) modal.remove();
     });
+}
+
+async function confirmarFaltaCasv(clienteId, dataCasv, horaCasv, botao) {
+    const confirmar = window.confirm(
+        `Confirme a falta ao CASV de ${dataCasv} às ${horaCasv}.\n\n` +
+        'Registre somente após confirmar que o cliente não compareceu. O marco de 48 horas será contado do horário agendado.'
+    );
+    if (!confirmar) return;
+
+    botao.disabled = true;
+    const textoOriginal = botao.textContent;
+    botao.textContent = 'Registrando...';
+    try {
+        const response = await fetch(`/api/admin/clientes/${encodeURIComponent(clienteId)}/confirmar-falta-casv`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({ confirmar_falta: true })
+        });
+        const result = await response.json();
+        if (response.status === 401) {
+            window.location.replace('/login');
+            return;
+        }
+        if (!response.ok || !result.success) {
+            showAlert('❌ ' + (result.message || 'Não foi possível registrar a falta.'), 'error');
+            return;
+        }
+        showAlert('✅ ' + result.message, 'success');
+        await loadClientes();
+    } catch (error) {
+        console.error('Erro ao registrar falta ao CASV:', error);
+        showAlert('❌ Erro de conexão ao registrar a falta.', 'error');
+    } finally {
+        botao.disabled = false;
+        botao.textContent = textoOriginal;
+    }
 }
 
 function abrirModal(telefone, nome) {

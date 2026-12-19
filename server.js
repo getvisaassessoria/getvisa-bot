@@ -5588,6 +5588,114 @@ app.get('/api/status', (req, res) => res.json({ status: 'online', port: PORT, ti
 
 
 
+// Registra falta confirmada ao CASV pela equipe; a hora agendada é a base do prazo de 48h.
+function interpretarDataHoraCasv(dadosCasv) {
+    const dataTexto = String(dadosCasv?.data || '').trim();
+    const horaTexto = String(dadosCasv?.hora || dadosCasv?.horario || '').trim();
+    let partesData = dataTexto.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!partesData) {
+        const br = dataTexto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+        if (!br) return null;
+        partesData = [br[0], br[3], br[2].padStart(2, '0'), br[1].padStart(2, '0')];
+    }
+    const hora = horaTexto.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
+    if (!hora) return null;
+    let horaNum = Number(hora[1]);
+    const minuto = Number(hora[2]);
+    const meridiano = (hora[3] || '').toUpperCase();
+    if (minuto > 59) return null;
+    if (meridiano) {
+        if (horaNum < 1 || horaNum > 12) return null;
+        if (meridiano === 'AM') horaNum = horaNum === 12 ? 0 : horaNum;
+        else horaNum = horaNum === 12 ? 12 : horaNum + 12;
+    } else if (horaNum > 23) return null;
+    const ano = Number(partesData[1]);
+    const mes = Number(partesData[2]);
+    const dia = Number(partesData[3]);
+    const dataValidacao = new Date(Date.UTC(ano, mes - 1, dia));
+    if (dataValidacao.getUTCFullYear() !== ano || dataValidacao.getUTCMonth() !== mes - 1 || dataValidacao.getUTCDate() !== dia) return null;
+    const isoLocal = `${partesData[1]}-${partesData[2]}-${partesData[3]}T${String(horaNum).padStart(2, '0')}:${String(minuto).padStart(2, '0')}:00-03:00`;
+    const resultado = new Date(isoLocal);
+    return Number.isNaN(resultado.getTime()) ? null : resultado;
+}
+
+app.post('/api/admin/clientes/:id/confirmar-falta-casv', auth.verificarAdmin, async (req, res) => {
+    try {
+        const clienteId = String(req.params.id || '');
+        if (!/^[0-9a-f-]{36}$/i.test(clienteId)) {
+            return res.status(400).json({ success: false, message: 'Cliente inválido.' });
+        }
+        if (req.body?.confirmar_falta !== true) {
+            return res.status(400).json({ success: false, message: 'Confirme que o cliente realmente faltou ao CASV.' });
+        }
+
+        const { data: cliente, error: clienteError } = await supabase
+            .from('clientes')
+            .select('id, nome')
+            .eq('id', clienteId)
+            .maybeSingle();
+        if (clienteError) throw clienteError;
+        if (!cliente) return res.status(404).json({ success: false, message: 'Cliente não encontrado.' });
+
+        const { data: etapa, error: etapaError } = await supabase
+            .from('etapas_processo')
+            .select('dados_casv, updated_at, created_at')
+            .eq('id_cliente', clienteId)
+            .order('updated_at', { ascending: false })
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+        if (etapaError) throw etapaError;
+        if (!etapa?.dados_casv) {
+            return res.status(409).json({ success: false, message: 'Não há agendamento CASV cadastrado para este cliente.' });
+        }
+
+        const casvAgendadoEm = interpretarDataHoraCasv(etapa.dados_casv);
+        if (!casvAgendadoEm) {
+            return res.status(409).json({ success: false, message: 'O agendamento CASV não tem data e horário válidos. Corrija o cadastro antes de confirmar a falta.' });
+        }
+        if (casvAgendadoEm.getTime() > Date.now()) {
+            return res.status(409).json({ success: false, message: 'O horário do CASV ainda não passou; não é possível registrar falta.' });
+        }
+
+        const { data: existente, error: existenteError } = await supabase
+            .from('ds160_faltas_casv')
+            .select('id, confirmado_em, casv_agendado_em')
+            .eq('id_cliente', clienteId)
+            .eq('casv_agendado_em', casvAgendadoEm.toISOString())
+            .maybeSingle();
+        if (existenteError) throw existenteError;
+        if (existente) {
+            return res.status(409).json({ success: false, message: 'A falta deste agendamento CASV já foi registrada.', falta: existente });
+        }
+
+        const { data: falta, error: insertError } = await supabase
+            .from('ds160_faltas_casv')
+            .insert({
+                id_cliente: clienteId,
+                casv_agendado_em: casvAgendadoEm.toISOString(),
+                confirmado_por: 'equipe'
+            })
+            .select('id, confirmado_em, casv_agendado_em')
+            .single();
+        if (insertError) {
+            if (insertError.code === '23505') {
+                return res.status(409).json({ success: false, message: 'A falta deste agendamento CASV já foi registrada.' });
+            }
+            throw insertError;
+        }
+
+        return res.json({
+            success: true,
+            message: `Falta ao CASV registrada. O marco de 48 horas é ${new Date(casvAgendadoEm.getTime() + 48 * 60 * 60 * 1000).toISOString()}.`,
+            falta
+        });
+    } catch (error) {
+        console.error('Erro ao registrar falta ao CASV:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível registrar a falta ao CASV.' });
+    }
+});
+
 app.get('/api/dashboard-data', auth.verificarApiKey, async (req, res) => {
     try {
         const { data: clientes, error: clientesError } = await supabase.from('clientes').select('*').order('created_at', { ascending: false });
@@ -5596,7 +5704,15 @@ app.get('/api/dashboard-data', auth.verificarApiKey, async (req, res) => {
             .from('etapas_processo')
             .select('cliente_id, cliente_telefone, etapa_atual, data_atualizacao, dados_casv, dados_entrevista');
         if (etapasError) return res.status(500).json({ error: etapasError.message });
+        const { data: faltasCasv, error: faltasError } = await supabase
+            .from('ds160_faltas_casv')
+            .select('id_cliente, casv_agendado_em, confirmado_em');
+        if (faltasError) return res.status(500).json({ error: faltasError.message });
 
+        const faltasMap = new Map((faltasCasv || []).map(f => [
+            `${f.id_cliente}:${new Date(f.casv_agendado_em).getTime()}`,
+            { confirmado_em: f.confirmado_em, casv_agendado_em: f.casv_agendado_em }
+        ]));
         const etapasMap = {};
         if (etapas) etapas.forEach(e => {
             const chave = e.cliente_telefone || e.cliente_id;  // usa telefone como chave principal
@@ -5611,13 +5727,19 @@ app.get('/api/dashboard-data', auth.verificarApiKey, async (req, res) => {
 
 
             const clientesComEtapas = clientes.map(c => {
-            const etapa = etapasMap[c.telefone];  // lookup por telefone
+            const etapa = etapasMap[c.telefone] || etapasMap[c.id];
+            const casvAgendadoEm = interpretarDataHoraCasv(etapa?.dados_casv);
+            const faltaCasv = casvAgendadoEm
+                ? faltasMap.get(`${c.id}:${casvAgendadoEm.getTime()}`) || null
+                : null;
             return {
                 ...c,
                 etapa_atual: etapa?.etapa_atual || 'Não definida',
                 data_atualizacao: etapa?.data_atualizacao || c.created_at,
                 dados_casv: etapa?.dados_casv || null,
-                dados_entrevista: etapa?.dados_entrevista || null
+                dados_entrevista: etapa?.dados_entrevista || null,
+                falta_casv_confirmada: !!faltaCasv,
+                falta_casv_confirmado_em: faltaCasv?.confirmado_em || null
             };
         });
 
