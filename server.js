@@ -2949,11 +2949,30 @@ app.get('/api/portal/meu-processo', async (req, res) => {
             .eq('id', acesso.id_cliente)
             .maybeSingle();
         
-        const { data: etapa } = await supabase
-            .from('etapas_processo')
-            .select('*')
-            .eq('cliente_telefone', acesso.telefone)
-            .maybeSingle();
+        // Prioriza os vínculos por UUID; telefone fica como fallback legado.
+        const buscarEtapaDoCliente = async (coluna, valor) => {
+            if (!valor) return null;
+
+            const { data, error } = await supabase
+                .from('etapas_processo')
+                .select('*')
+                .eq(coluna, valor)
+                .order('updated_at', { ascending: false })
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle();
+
+            if (error) throw error;
+            return data || null;
+        };
+
+        let etapa = await buscarEtapaDoCliente('id_cliente', acesso.id_cliente);
+        if (!etapa) {
+            etapa = await buscarEtapaDoCliente('cliente_id', acesso.id_cliente);
+        }
+        if (!etapa && acesso.telefone) {
+            etapa = await buscarEtapaDoCliente('cliente_telefone', acesso.telefone);
+        }
         
         const { data: form } = await supabase
             .from('form_ds160')
