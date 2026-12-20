@@ -2969,8 +2969,8 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
     }
     if (houveAlteracao) {
         const msg = perfilUsado
-            ? 'Já houve alteração do DS-160 e a atualização única do número no perfil já foi usada. Fale com a equipe para avaliar o próximo passo.'
-            : 'Já houve alteração: um novo DS-160 e um novo número foram gerados. A equipe precisa verificar a atualização única do número no perfil antes de orientar qualquer novo pedido.';
+            ? 'A atualização única do seu DS-160 já consta como utilizada. Fale com a equipe antes de prosseguir.'
+            : 'Já consta uma alteração anterior do DS-160. Fale com a equipe antes de solicitar qualquer nova mudança.';
         return resultadoElegibilidadeDs160('encaminhar_equipe', msg, {
             alteracao_anterior: true,
             novo_ds160_gerado: true,
@@ -2979,10 +2979,10 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
         });
     }
     if (perfilUsado) {
-        return resultadoElegibilidadeDs160('encaminhar_equipe', 'A atualização única do número no perfil já consta como usada. A equipe precisa revisar o histórico antes de liberar qualquer solicitação.');
+        return resultadoElegibilidadeDs160('encaminhar_equipe', 'A atualização única do seu DS-160 já consta como utilizada. Fale com a equipe antes de prosseguir.');
     }
     if (!historico || historico.houve_alteracao_anterior !== false) {
-        return resultadoElegibilidadeDs160('encaminhar_equipe', 'A equipe precisa verificar o histórico de alterações do DS-160 antes de liberar uma solicitação.');
+        return resultadoElegibilidadeDs160('encaminhar_equipe', 'Sua solicitação precisa ser tratada diretamente com a equipe. Fale conosco antes de prosseguir.');
     }
     if (['entrevista_realizada', 'visto_aprovado', 'visto_recusado', 'passaporte_retornado'].includes(etapaAtual)) {
         return resultadoElegibilidadeDs160('encaminhar_equipe', 'Seu processo chegou a uma etapa que exige análise individual. Fale com a equipe.');
@@ -3047,7 +3047,7 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
 
     // O bloqueio regular de cinco dias é contado em relação à entrevista.
     if (dataEntrevista && diasEntrevista <= 5) {
-        return resultadoElegibilidadeDs160('bloquear', `ATENÇÃO: Seu DS-160 enviado não pode ser editado. Sua entrevista está marcada para ${dataEntrevista.exibicao}. A solicitação está bloqueada dentro da margem de segurança de 5 dias; fale com a equipe.`, { datas });
+        return resultadoElegibilidadeDs160('bloquear', `ATENÇÃO: Por causa da data do seu agendamento (${dataEntrevista.exibicao}), alterações no DS-160 precisam ser tratadas diretamente com a equipe. Fale conosco antes de prosseguir.`, { datas });
     }
 
     return resultadoElegibilidadeDs160('permitir', 'Histórico verificado, sem alteração anterior e fora da margem de segurança. Você pode solicitar a análise de vários campos.', { datas });
