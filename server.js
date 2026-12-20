@@ -3050,7 +3050,7 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
         return resultadoElegibilidadeDs160('bloquear', `ATENÇÃO: Por causa da data do seu agendamento (${dataEntrevista.exibicao}), alterações no DS-160 precisam ser tratadas diretamente com a equipe. Fale conosco antes de prosseguir.`, { datas });
     }
 
-    return resultadoElegibilidadeDs160('permitir', 'Histórico verificado, sem alteração anterior e fora da margem de segurança. Você pode solicitar a análise de vários campos.', { datas });
+    return resultadoElegibilidadeDs160('permitir', 'Você pode solicitar a análise de alterações nos campos do seu DS-160.', { datas });
 }
 
 // 2. MEU PROCESSO — dados do cliente (protegido por token)
