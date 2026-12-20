@@ -2916,6 +2916,143 @@ app.post('/api/portal/login', rateLimitLogin, async (req, res) => {
     }
 });
 
+// Elegibilidade DS-160 calculada no servidor; o portal nunca decide sozinho.
+function dataCalendarioDS160(valor) {
+    const texto = String(valor || '').trim();
+    let m = texto.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    let ano, mes, dia;
+    if (m) [, ano, mes, dia] = m;
+    else {
+        m = texto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+        if (!m) return null;
+        [, dia, mes, ano] = m;
+    }
+    ano = Number(ano); mes = Number(mes); dia = Number(dia);
+    const utc = new Date(Date.UTC(ano, mes - 1, dia));
+    if (utc.getUTCFullYear() !== ano || utc.getUTCMonth() !== mes - 1 || utc.getUTCDate() !== dia) return null;
+    return { ano, mes, dia, utc: Date.UTC(ano, mes - 1, dia), exibicao: `${String(dia).padStart(2, '0')}/${String(mes).padStart(2, '0')}/${ano}` };
+}
+
+function hojeCalendarioSaoPauloDS160() {
+    const partes = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(new Date()).map(p => [p.type, p.value]));
+    return dataCalendarioDS160(`${partes.year}-${partes.month}-${partes.day}`);
+}
+
+function resultadoElegibilidadeDs160(status, motivo, extras = {}) {
+    return { status, permitir_solicitacao: status === 'permitir', encaminhar_equipe: status === 'encaminhar_equipe', motivo, ...extras };
+}
+
+async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
+    const [histRes, alteracoesRes, perfilRes, formRes] = await Promise.all([
+        supabase.from('ds160_historico_verificacao').select('houve_alteracao_anterior, verificado_em').eq('id_cliente', clienteId).maybeSingle(),
+        supabase.from('ds160_alteracoes_concluidas').select('id, concluida_em, origem').eq('id_cliente', clienteId).order('concluida_em', { ascending: false }),
+        supabase.from('ds160_atualizacoes_perfil').select('id').eq('id_cliente', clienteId).maybeSingle(),
+        supabase.from('form_ds160').select('id, status').eq('id_cliente', clienteId).maybeSingle()
+    ]);
+    const erro = histRes.error || alteracoesRes.error || perfilRes.error || formRes.error;
+    if (erro) throw erro;
+
+    const historico = histRes.data;
+    const alteracoes = alteracoesRes.data || [];
+    const perfilUsado = !!perfilRes.data;
+    const houveAlteracao = historico?.houve_alteracao_anterior === true || alteracoes.length > 0;
+    const dadosAgenda = etapa || {};
+    const dataCasv = dataCalendarioDS160(dadosAgenda.dados_casv?.data);
+    const dataEntrevista = dataCalendarioDS160(dadosAgenda.dados_entrevista?.data);
+    const agendaEsperada = ['agendamento_realizado', 'treinamento_agendado', 'treinamento_realizado'].includes(etapaAtual);
+    const temDadosAgenda = !!(dadosAgenda.dados_casv || dadosAgenda.dados_entrevista);
+
+    if (!formRes.data) {
+        return resultadoElegibilidadeDs160('encaminhar_equipe', 'Não foi possível confirmar um DS-160 enviado. Fale com a equipe.');
+    }
+    if (houveAlteracao) {
+        const msg = perfilUsado
+            ? 'Já houve alteração do DS-160 e a atualização única do número no perfil já foi usada. Fale com a equipe para avaliar o próximo passo.'
+            : 'Já houve alteração: um novo DS-160 e um novo número foram gerados. A equipe precisa verificar a atualização única do número no perfil antes de orientar qualquer novo pedido.';
+        return resultadoElegibilidadeDs160('encaminhar_equipe', msg, {
+            alteracao_anterior: true,
+            novo_ds160_gerado: true,
+            atualizacao_numero_perfil_usada: perfilUsado,
+            total_alteracoes_registradas: alteracoes.length
+        });
+    }
+    if (perfilUsado) {
+        return resultadoElegibilidadeDs160('encaminhar_equipe', 'A atualização única do número no perfil já consta como usada. A equipe precisa revisar o histórico antes de liberar qualquer solicitação.');
+    }
+    if (!historico || historico.houve_alteracao_anterior !== false) {
+        return resultadoElegibilidadeDs160('encaminhar_equipe', 'A equipe precisa verificar o histórico de alterações do DS-160 antes de liberar uma solicitação.');
+    }
+    if (['entrevista_realizada', 'visto_aprovado', 'visto_recusado', 'passaporte_retornado'].includes(etapaAtual)) {
+        return resultadoElegibilidadeDs160('encaminhar_equipe', 'Seu processo chegou a uma etapa que exige análise individual. Fale com a equipe.');
+    }
+    if ((temDadosAgenda || agendaEsperada) && (!dataCasv || !dataEntrevista)) {
+        return resultadoElegibilidadeDs160('encaminhar_equipe', 'Não foi possível confirmar todas as datas do CASV e da entrevista. A equipe verificará seu agendamento.');
+    }
+
+    const hoje = hojeCalendarioSaoPauloDS160();
+    if (!hoje) return resultadoElegibilidadeDs160('encaminhar_equipe', 'Não foi possível verificar as datas do processo. Fale com a equipe.');
+    const diasAte = data => data ? Math.round((data.utc - hoje.utc) / 86400000) : null;
+    const diasCasv = diasAte(dataCasv);
+    const diasEntrevista = diasAte(dataEntrevista);
+    const datas = {
+        casv: dataCasv?.exibicao || null,
+        entrevista: dataEntrevista?.exibicao || null,
+        dias_ate_casv: diasCasv,
+        dias_ate_entrevista: diasEntrevista
+    };
+
+    if (dataEntrevista && diasEntrevista < 0) {
+        return resultadoElegibilidadeDs160('encaminhar_equipe', 'A data da entrevista já passou. A equipe precisa revisar o processo.', { datas });
+    }
+
+    // Se o horário do CASV já passou, só a falta registrada pela equipe pode abrir a exceção.
+    if (dataCasv && diasCasv <= 0 && dadosAgenda.dados_casv) {
+        const casvMarcado = interpretarDataHoraCasv(dadosAgenda.dados_casv);
+        if (!casvMarcado) {
+            return resultadoElegibilidadeDs160('encaminhar_equipe', 'Não foi possível confirmar o horário do CASV. A equipe verificará seu agendamento.', { datas });
+        }
+        if (casvMarcado.getTime() <= Date.now()) {
+            const { data: falta, error: faltaError } = await supabase.from('ds160_faltas_casv')
+                .select('id, casv_agendado_em, confirmado_em')
+                .eq('id_cliente', clienteId)
+                .eq('casv_agendado_em', casvMarcado.toISOString())
+                .maybeSingle();
+            if (faltaError) throw faltaError;
+            if (!falta) {
+                return resultadoElegibilidadeDs160('encaminhar_equipe', 'O horário do CASV já passou, mas não há falta confirmada pela equipe. Fale com a equipe para revisar seu caso.', { datas });
+            }
+
+            const marco48h = casvMarcado.getTime() + 48 * 60 * 60 * 1000;
+            if (Date.now() < marco48h) {
+                return resultadoElegibilidadeDs160('bloquear', 'A falta ao CASV foi confirmada. A solicitação poderá ser liberada após o prazo de 48 horas contado do horário agendado.', {
+                    falta_casv_confirmada: true,
+                    marco_48h: new Date(marco48h).toISOString(),
+                    datas
+                });
+            }
+            return resultadoElegibilidadeDs160('permitir', 'Falta ao CASV confirmada pela equipe e prazo de 48 horas cumprido. Você pode solicitar a análise de vários campos do DS-160.', {
+                excecao_falta_casv: true,
+                marco_48h: new Date(marco48h).toISOString(),
+                falta_casv_confirmada: true,
+                datas
+            });
+        }
+    }
+
+    if (dataCasv && diasCasv < 0) {
+        return resultadoElegibilidadeDs160('encaminhar_equipe', 'Não foi possível confirmar a falta ao CASV. A equipe verificará seu agendamento.', { datas });
+    }
+
+    // O bloqueio regular de cinco dias é contado em relação à entrevista.
+    if (dataEntrevista && diasEntrevista <= 5) {
+        return resultadoElegibilidadeDs160('bloquear', `ATENÇÃO: Seu DS-160 enviado não pode ser editado. Sua entrevista está marcada para ${dataEntrevista.exibicao}. A solicitação está bloqueada dentro da margem de segurança de 5 dias; fale com a equipe.`, { datas });
+    }
+
+    return resultadoElegibilidadeDs160('permitir', 'Histórico verificado, sem alteração anterior e fora da margem de segurança. Você pode solicitar a análise de vários campos.', { datas });
+}
+
 // 2. MEU PROCESSO — dados do cliente (protegido por token)
 app.get('/api/portal/meu-processo', async (req, res) => {
     try {
@@ -2976,7 +3113,7 @@ app.get('/api/portal/meu-processo', async (req, res) => {
         
         const { data: form } = await supabase
             .from('form_ds160')
-            .select('status, created_at, updated_at')
+            .select('status, created_at, updated_at, dados_formulario')
             .eq('id_cliente', acesso.id_cliente)
             .maybeSingle();
         
@@ -3068,6 +3205,8 @@ app.get('/api/portal/meu-processo', async (req, res) => {
             });
         }
         
+        const elegibilidadeDs160 = await avaliarElegibilidadeDs160(acesso.id_cliente, etapa, etapaAtual);
+
         return res.json({
             success: true,
             cliente: {
@@ -3084,6 +3223,7 @@ app.get('/api/portal/meu-processo', async (req, res) => {
                 casv: etapa?.dados_casv || null,
                 entrevista: etapa?.dados_entrevista || null
             },
+            elegibilidade_ds160: elegibilidadeDs160,
             formulario: {
                                 enviado: !!form,
                 status: form?.status || null,
@@ -3510,107 +3650,152 @@ async function notificarSolicitacaoAlteracao(cliente, campo, valorAntigo, valorN
     } catch (e) { console.error('Erro WhatsApp solicitação:', e); }
 }
 
+async function notificarSolicitacaoAlteracaoLote(cliente, alteracoes) {
+    const nome = cliente?.nome || 'Cliente';
+    const telefone = cliente?.telefone || 'não informado';
+    const linhas = alteracoes.map(a => {
+        const label = CAMPOS_EDITAVEIS[a.campo]?.label || a.campo;
+        return `• ${label}: ${a.valor_antigo || '(vazio)'} → ${a.valor_novo}`;
+    }).join('\n');
+    const motivo = alteracoes[0]?.motivo || '(não informado)';
+    const alertas = [...new Set(alteracoes.map(a => mensagemAlerta(a.alerta_complexidade)).filter(Boolean))];
+    const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const emailEquipe = process.env.EMAIL_DESTINO_EQUIPE || 'contato@getvisa.com.br';
+    try {
+        await resend.emails.send({
+            from: 'GetVisa <contato@getvisa.com.br>', to: emailEquipe,
+            subject: `✏️ Solicitação DS-160 - ${nome} (${alteracoes.length} campo(s))`,
+            html: `<h2>Solicitação de alteração do DS-160</h2><p><strong>Cliente:</strong> ${escapeHtml(nome)}<br><strong>Telefone:</strong> ${escapeHtml(telefone)}</p><ul>${alteracoes.map(a => `<li><strong>${escapeHtml(CAMPOS_EDITAVEIS[a.campo]?.label || a.campo)}:</strong> ${escapeHtml(a.valor_antigo || '(vazio)')} → ${escapeHtml(a.valor_novo)}</li>`).join('')}</ul><p><strong>Motivo:</strong> ${escapeHtml(motivo)}</p>${alertas.map(a => `<p>${escapeHtml(a)}</p>`).join('')}<p><a href="https://app.getvisa.com.br/painel-solicitacoes">Analisar no painel</a></p>`
+        });
+    } catch (e) { console.error('Erro no email da solicitação DS-160:', e); }
+    try {
+        const zapEquipe = process.env.WHATSAPP_EQUIPE || process.env.ADMIN_PHONE || '5521974601812';
+        const msg = `✏️ *SOLICITAÇÃO DS-160 (${alteracoes.length} campo(s))*\n\n👤 ${nome}\n📱 ${telefone}\n\n${linhas}\n\n*Motivo:* ${motivo}\n\n${alertas.join('\n')}\n\nAnalisar: https://app.getvisa.com.br/painel-solicitacoes`;
+        await enviarWhatsApp(zapEquipe, msg);
+    } catch (e) { console.error('Erro WhatsApp da solicitação DS-160:', e); }
+}
+
 // Endpoint 1 — Cliente solicita alteração
 app.post('/api/portal/solicitar-alteracao-campo', async (req, res) => {
     try {
         const authHeader = req.headers['authorization'] || '';
         const token = authHeader.startsWith('Bearer ') ? authHeader.substring(7) : null;
         if (!token) return res.status(401).json({ success: false, message: 'Token não fornecido' });
-
-        const { data: acesso } = await supabase
-            .from('portal_acessos')
-            .select('id, id_cliente, telefone, expira_em, ativo')
-            .eq('token', token)
-            .eq('ativo', true)
-            .maybeSingle();
-
+        const { data: acesso, error: acessoError } = await supabase.from('portal_acessos')
+            .select('id, id_cliente, telefone, expira_em, ativo').eq('token', token).eq('ativo', true).maybeSingle();
+        if (acessoError) throw acessoError;
         if (!acesso) return res.status(401).json({ success: false, message: 'Sessão inválida' });
         if (new Date(acesso.expira_em) < new Date()) {
             await supabase.from('portal_acessos').update({ ativo: false }).eq('id', acesso.id);
             return res.status(401).json({ success: false, message: 'Sessão expirada' });
         }
-
-        const { campo, valor_novo, motivo, confirmou_avisos } = req.body || {};
-        if (confirmou_avisos !== true) {
+        if (req.body?.confirmou_avisos !== true) {
             return res.status(400).json({ success: false, message: 'É necessário confirmar a leitura dos avisos.' });
         }
-        if (!campo || !valor_novo) {
-            return res.status(400).json({ success: false, message: 'Campo e valor novo são obrigatórios' });
+        const motivo = String(req.body?.motivo || '').trim();
+        if (!motivo || motivo.length > 2000) return res.status(400).json({ success: false, message: 'Informe o motivo da alteração (até 2.000 caracteres).' });
+        const alteracoesRecebidas = Array.isArray(req.body?.alteracoes)
+            ? req.body.alteracoes
+            : (req.body?.campo ? [{ campo: req.body.campo, valor_novo: req.body.valor_novo }] : []);
+        if (!alteracoesRecebidas.length || alteracoesRecebidas.length > 30) {
+            return res.status(400).json({ success: false, message: 'Selecione de 1 a 30 campos para solicitar análise.' });
         }
-        if (!CAMPOS_EDITAVEIS[campo]) {
-            return res.status(400).json({ success: false, message: 'Campo não editável' });
+        const alteracoes = alteracoesRecebidas.map(a => ({
+            campo: String(a?.campo || '').trim(),
+            valor_novo: String(a?.valor_novo ?? '').trim()
+        }));
+        const camposUnicos = new Set(alteracoes.map(a => a.campo));
+        if (camposUnicos.size !== alteracoes.length) return res.status(400).json({ success: false, message: 'Cada campo pode aparecer apenas uma vez na solicitação.' });
+        for (const item of alteracoes) {
+            if (!CAMPOS_EDITAVEIS[item.campo]) return res.status(400).json({ success: false, message: 'Há um campo não editável na solicitação.' });
+            if (!item.valor_novo || item.valor_novo.length > 2000) return res.status(400).json({ success: false, message: 'Preencha um novo valor válido para cada campo (até 2.000 caracteres).' });
         }
 
-        // Verifica se já tem solicitação pendente pro mesmo campo
-        const { data: pendenteExistente } = await supabase
-            .from('solicitacoes_alteracao_campo')
-            .select('id')
-            .eq('id_cliente', acesso.id_cliente)
-            .eq('campo', campo)
-            .eq('status', 'pendente')
-            .maybeSingle();
-
-        if (pendenteExistente) {
-            return res.status(400).json({
+        // Recarrega agendamento e histórico no servidor: não confia no estado da tela.
+        let { data: etapa, error: etapaError } = await supabase.from('etapas_processo').select('*')
+            .eq('id_cliente', acesso.id_cliente).order('updated_at', { ascending: false }).order('created_at', { ascending: false }).limit(1).maybeSingle();
+        if (etapaError) throw etapaError;
+        if (!etapa && acesso.telefone) {
+            const fallback = await supabase.from('etapas_processo').select('*').eq('cliente_telefone', acesso.telefone)
+                .order('updated_at', { ascending: false }).order('created_at', { ascending: false }).limit(1).maybeSingle();
+            if (fallback.error) throw fallback.error;
+            etapa = fallback.data;
+        }
+        const { data: cliente, error: clienteError } = await supabase.from('clientes').select('id, nome, telefone, email, status').eq('id', acesso.id_cliente).maybeSingle();
+        if (clienteError) throw clienteError;
+        if (!cliente) return res.status(404).json({ success: false, message: 'Cadastro do cliente não encontrado.' });
+        const mapaStatus = {
+            agendado_casv: 'agendamento_realizado', agendamento_realizado: 'agendamento_realizado',
+            agendado_entrevista: 'agendamento_realizado', treinamento_agendado: 'treinamento_agendado',
+            treinamento_realizado: 'treinamento_realizado', entrevista_realizada: 'entrevista_realizada',
+            visto_aprovado: 'visto_aprovado', visto_recusado: 'visto_recusado', passaporte_retornado: 'passaporte_retornado'
+        };
+        const ordemEtapasDs160 = [
+            'formulario_enviado', 'analise_correcoes', 'abertura_processo', 'boleto_emitido',
+            'boleto_pago', 'agendamento_realizado', 'treinamento_agendado', 'treinamento_realizado',
+            'entrevista_realizada', 'visto_aprovado', 'passaporte_retornado'
+        ];
+        const terminaisDs160 = new Set(['entrevista_realizada', 'visto_aprovado', 'visto_recusado', 'passaporte_retornado']);
+        const normalizarEtapaDs160 = valor => mapaStatus[valor] || valor || null;
+        const candidatasEtapaDs160 = [
+            normalizarEtapaDs160(etapa?.etapa_atual),
+            normalizarEtapaDs160(cliente.status)
+        ].filter(Boolean);
+        const etapaTerminalDs160 = candidatasEtapaDs160.find(valor => terminaisDs160.has(valor));
+        const etapaAtual = etapaTerminalDs160 || candidatasEtapaDs160.reduce((melhor, atual) => {
+            const indiceAtual = ordemEtapasDs160.indexOf(atual);
+            const indiceMelhor = ordemEtapasDs160.indexOf(melhor);
+            return indiceAtual > indiceMelhor ? atual : melhor;
+        }, 'formulario_enviado');
+        const elegibilidade = await avaliarElegibilidadeDs160(acesso.id_cliente, etapa, etapaAtual);
+        if (!elegibilidade.permitir_solicitacao) {
+            return res.status(409).json({
                 success: false,
-                message: 'Você já tem uma solicitação pendente para este campo. Aguarde a análise.'
+                requires_contact: true,
+                elegibilidade_ds160: elegibilidade,
+                message: elegibilidade.motivo
             });
         }
 
-        // Pega o valor antigo
-        const { data: form } = await supabase
-            .from('form_ds160')
-            .select('dados_formulario')
-            .eq('id_cliente', acesso.id_cliente)
-            .maybeSingle();
-
-        const valorAntigo = form?.dados_formulario?.[campo] || null;
-        const complexidade = detectarComplexidade(campo);
-
-        // Salva solicitação
-        const { data: solicitacao, error } = await supabase
-            .from('solicitacoes_alteracao_campo')
-            .insert({
-                id_cliente: acesso.id_cliente,
-                campo,
-                valor_antigo: String(valorAntigo || ''),
-                valor_novo: String(valor_novo),
-                motivo: motivo || '',
-                alerta_complexidade: complexidade
-            })
-            .select()
-            .single();
-
-        if (error) {
-            console.error('Erro ao salvar solicitação:', error);
-            return res.status(500).json({ success: false, message: 'Erro ao salvar' });
+        const { data: pendentes, error: pendentesError } = await supabase.from('solicitacoes_alteracao_campo')
+            .select('campo').eq('id_cliente', acesso.id_cliente).eq('status', 'pendente').in('campo', alteracoes.map(a => a.campo));
+        if (pendentesError) throw pendentesError;
+        if (pendentes?.length) {
+            return res.status(409).json({ success: false, message: `Já existe solicitação pendente para: ${pendentes.map(p => CAMPOS_EDITAVEIS[p.campo]?.label || p.campo).join(', ')}.` });
         }
 
-        // Busca dados do cliente pra notificação
-        const { data: cliente } = await supabase
-            .from('clientes')
-            .select('id, nome, telefone, email')
-            .eq('id', acesso.id_cliente)
-            .maybeSingle();
-
-        // Notifica equipe (sem bloquear resposta)
-        notificarSolicitacaoAlteracao(cliente, campo, valorAntigo, valor_novo, motivo, complexidade).catch(console.error);
-
+        const { data: form, error: formError } = await supabase.from('form_ds160').select('dados_formulario')
+            .eq('id_cliente', acesso.id_cliente).maybeSingle();
+        if (formError) throw formError;
+        if (!form || !form.dados_formulario) {
+            return res.status(409).json({ success: false, requires_contact: true, message: 'Não foi possível confirmar os dados do DS-160. Fale com a equipe.' });
+        }
+        const registros = alteracoes.map(item => {
+            const valorAntigo = form.dados_formulario[item.campo];
+            return {
+                id_cliente: acesso.id_cliente,
+                campo: item.campo,
+                valor_antigo: valorAntigo == null ? '' : String(Array.isArray(valorAntigo) ? valorAntigo.join(', ') : valorAntigo),
+                valor_novo: item.valor_novo,
+                motivo,
+                alerta_complexidade: detectarComplexidade(item.campo)
+            };
+        });
+        const { data: solicitacoes, error: insertError } = await supabase.from('solicitacoes_alteracao_campo')
+            .insert(registros).select();
+        if (insertError) {
+            console.error('Erro ao salvar solicitação DS-160:', insertError);
+            return res.status(500).json({ success: false, message: 'Não foi possível salvar a solicitação.' });
+        }
+        notificarSolicitacaoAlteracaoLote(cliente, registros).catch(console.error);
         return res.json({
             success: true,
-            message: 'Solicitação enviada! Nossa equipe vai analisar em breve.',
-            solicitacao: {
-                id: solicitacao.id,
-                campo,
-                valor_antigo: valorAntigo,
-                valor_novo,
-                status: 'pendente'
-            }
+            message: `Solicitação enviada para análise da equipe (${solicitacoes.length} campo(s)). Nada será alterado automaticamente.`,
+            solicitacoes: (solicitacoes || []).map(s => ({ id: s.id, campo: s.campo, status: s.status }))
         });
-
     } catch (error) {
         console.error('Erro em /solicitar-alteracao-campo:', error);
-        return res.status(500).json({ success: false, message: 'Erro interno' });
+        return res.status(500).json({ success: false, message: 'Erro interno ao validar ou registrar a solicitação.' });
     }
 });
 
