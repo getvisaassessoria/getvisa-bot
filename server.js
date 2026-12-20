@@ -2946,31 +2946,57 @@ function resultadoElegibilidadeDs160(status, motivo, extras = {}) {
 
 async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
     const [histRes, alteracoesRes, perfilRes, formRes] = await Promise.all([
-        supabase.from('ds160_historico_verificacao').select('houve_alteracao_anterior, verificado_em').eq('id_cliente', clienteId).maybeSingle(),
-        supabase.from('ds160_alteracoes_concluidas').select('id, concluida_em, origem').eq('id_cliente', clienteId).order('concluida_em', { ascending: false }),
-        supabase.from('ds160_atualizacoes_perfil').select('id').eq('id_cliente', clienteId).maybeSingle(),
-        supabase.from('form_ds160').select('id, status').eq('id_cliente', clienteId).maybeSingle()
+        supabase.from('ds160_historico_verificacao')
+            .select('houve_alteracao_anterior, verificado_em')
+            .eq('id_cliente', clienteId)
+            .maybeSingle(),
+        supabase.from('ds160_alteracoes_concluidas')
+            .select('id, concluida_em, origem')
+            .eq('id_cliente', clienteId)
+            .order('concluida_em', { ascending: false }),
+        supabase.from('ds160_atualizacoes_perfil')
+            .select('id')
+            .eq('id_cliente', clienteId)
+            .maybeSingle(),
+        supabase.from('form_ds160')
+            .select('id, status')
+            .eq('id_cliente', clienteId)
+            .maybeSingle()
     ]);
+
     const erro = histRes.error || alteracoesRes.error || perfilRes.error || formRes.error;
     if (erro) throw erro;
 
     const historico = histRes.data;
     const alteracoes = alteracoesRes.data || [];
     const perfilUsado = !!perfilRes.data;
-    const houveAlteracao = historico?.houve_alteracao_anterior === true || alteracoes.length > 0;
+    const houveAlteracao =
+        historico?.houve_alteracao_anterior === true || alteracoes.length > 0;
+
     const dadosAgenda = etapa || {};
     const dataCasv = dataCalendarioDS160(dadosAgenda.dados_casv?.data);
     const dataEntrevista = dataCalendarioDS160(dadosAgenda.dados_entrevista?.data);
-    const agendaEsperada = ['agendamento_realizado', 'treinamento_agendado', 'treinamento_realizado'].includes(etapaAtual);
-    const temDadosAgenda = !!(dadosAgenda.dados_casv || dadosAgenda.dados_entrevista);
+    const agendaEsperada = [
+        'agendamento_realizado',
+        'treinamento_agendado',
+        'treinamento_realizado'
+    ].includes(etapaAtual);
+    const temDadosAgenda = !!(
+        dadosAgenda.dados_casv || dadosAgenda.dados_entrevista
+    );
 
-    if (!formRes.data) {
-        return resultadoElegibilidadeDs160('encaminhar_equipe', 'Não foi possível confirmar um DS-160 enviado. Fale com a equipe.');
+    if (!formRes.data || formRes.data.status !== 'enviado') {
+        return resultadoElegibilidadeDs160(
+            'encaminhar_equipe',
+            'Não foi possível confirmar um DS-160 enviado. Fale com a equipe.'
+        );
     }
+
     if (houveAlteracao) {
         const msg = perfilUsado
             ? 'A atualização única do seu DS-160 já consta como utilizada. Fale com a equipe antes de prosseguir.'
             : 'Já consta uma alteração anterior do DS-160. Fale com a equipe antes de solicitar qualquer nova mudança.';
+
         return resultadoElegibilidadeDs160('encaminhar_equipe', msg, {
             alteracao_anterior: true,
             novo_ds160_gerado: true,
@@ -2978,21 +3004,50 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
             total_alteracoes_registradas: alteracoes.length
         });
     }
+
     if (perfilUsado) {
-        return resultadoElegibilidadeDs160('encaminhar_equipe', 'A atualização única do seu DS-160 já consta como utilizada. Fale com a equipe antes de prosseguir.');
+        return resultadoElegibilidadeDs160(
+            'encaminhar_equipe',
+            'A atualização única do seu DS-160 já consta como utilizada. Fale com a equipe antes de prosseguir.'
+        );
     }
-    if (['entrevista_realizada', 'visto_aprovado', 'visto_recusado', 'passaporte_retornado'].includes(etapaAtual)) {
-        return resultadoElegibilidadeDs160('encaminhar_equipe', 'Seu processo chegou a uma etapa que exige análise individual. Fale com a equipe.');
+
+    if (
+        [
+            'entrevista_realizada',
+            'visto_aprovado',
+            'visto_recusado',
+            'passaporte_retornado'
+        ].includes(etapaAtual)
+    ) {
+        return resultadoElegibilidadeDs160(
+            'encaminhar_equipe',
+            'Seu processo chegou a uma etapa que exige análise individual. Fale com a equipe.'
+        );
     }
+
     if ((temDadosAgenda || agendaEsperada) && (!dataCasv || !dataEntrevista)) {
-        return resultadoElegibilidadeDs160('encaminhar_equipe', 'Não foi possível confirmar todas as datas do CASV e da entrevista. A equipe verificará seu agendamento.');
+        return resultadoElegibilidadeDs160(
+            'encaminhar_equipe',
+            'Não foi possível confirmar todas as datas do CASV e da entrevista. A equipe verificará seu agendamento.'
+        );
     }
 
     const hoje = hojeCalendarioSaoPauloDS160();
-    if (!hoje) return resultadoElegibilidadeDs160('encaminhar_equipe', 'Não foi possível verificar as datas do processo. Fale com a equipe.');
-    const diasAte = data => data ? Math.round((data.utc - hoje.utc) / 86400000) : null;
+    if (!hoje) {
+        return resultadoElegibilidadeDs160(
+            'encaminhar_equipe',
+            'Não foi possível verificar as datas do processo. Fale com a equipe.'
+        );
+    }
+
+    const diasAte = data => data
+        ? Math.round((data.utc - hoje.utc) / 86400000)
+        : null;
+
     const diasCasv = diasAte(dataCasv);
     const diasEntrevista = diasAte(dataEntrevista);
+
     const datas = {
         casv: dataCasv?.exibicao || null,
         entrevista: dataEntrevista?.exibicao || null,
@@ -3001,59 +3056,99 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
     };
 
     if (dataEntrevista && diasEntrevista < 0) {
-        return resultadoElegibilidadeDs160('encaminhar_equipe', 'A data da entrevista já passou. A equipe precisa revisar o processo.', { datas });
+        return resultadoElegibilidadeDs160(
+            'encaminhar_equipe',
+            'A data da entrevista já passou. A equipe precisa revisar o processo.',
+            { datas }
+        );
     }
 
     // Se o horário do CASV já passou, só a falta registrada pela equipe pode abrir a exceção.
     if (dataCasv && diasCasv <= 0 && dadosAgenda.dados_casv) {
         const casvMarcado = interpretarDataHoraCasv(dadosAgenda.dados_casv);
+
         if (!casvMarcado) {
-            return resultadoElegibilidadeDs160('encaminhar_equipe', 'Não foi possível confirmar o horário do CASV. A equipe verificará seu agendamento.', { datas });
+            return resultadoElegibilidadeDs160(
+                'encaminhar_equipe',
+                'Não foi possível confirmar o horário do CASV. A equipe verificará seu agendamento.',
+                { datas }
+            );
         }
+
         if (casvMarcado.getTime() <= Date.now()) {
-            const { data: falta, error: faltaError } = await supabase.from('ds160_faltas_casv')
+            const { data: falta, error: faltaError } = await supabase
+                .from('ds160_faltas_casv')
                 .select('id, casv_agendado_em, confirmado_em')
                 .eq('id_cliente', clienteId)
                 .eq('casv_agendado_em', casvMarcado.toISOString())
                 .maybeSingle();
+
             if (faltaError) throw faltaError;
+
             if (!falta) {
-                return resultadoElegibilidadeDs160('encaminhar_equipe', 'O horário do CASV já passou, mas não há falta confirmada pela equipe. Fale com a equipe para revisar seu caso.', { datas });
+                return resultadoElegibilidadeDs160(
+                    'encaminhar_equipe',
+                    'O horário do CASV já passou, mas não há falta confirmada pela equipe. Fale com a equipe para revisar seu caso.',
+                    { datas }
+                );
             }
 
             const marco48h = casvMarcado.getTime() + 48 * 60 * 60 * 1000;
+
             if (Date.now() < marco48h) {
-                return resultadoElegibilidadeDs160('bloquear', 'A falta ao CASV foi confirmada. A solicitação poderá ser liberada após o prazo de 48 horas contado do horário agendado.', {
-                    falta_casv_confirmada: true,
-                    marco_48h: new Date(marco48h).toISOString(),
-                    datas
-                });
+                return resultadoElegibilidadeDs160(
+                    'bloquear',
+                    'A falta ao CASV foi confirmada. A solicitação poderá ser liberada após o prazo de 48 horas contado do horário agendado.',
+                    {
+                        falta_casv_confirmada: true,
+                        marco_48h: new Date(marco48h).toISOString(),
+                        datas
+                    }
+                );
             }
+
             if (!historico || historico.houve_alteracao_anterior !== false) {
-                return resultadoElegibilidadeDs160('encaminhar_equipe', 'Sua solicitação precisa ser tratada diretamente com a equipe. Fale conosco antes de prosseguir.');
+                return resultadoElegibilidadeDs160(
+                    'encaminhar_equipe',
+                    'Sua solicitação precisa ser tratada diretamente com a equipe. Fale conosco antes de prosseguir.'
+                );
             }
-            return resultadoElegibilidadeDs160('permitir', 'Falta ao CASV confirmada pela equipe e prazo de 48 horas cumprido. Você pode solicitar a análise de vários campos do DS-160.', {
-                excecao_falta_casv: true,
-                marco_48h: new Date(marco48h).toISOString(),
-                falta_casv_confirmada: true,
-                datas
-            });
+
+            return resultadoElegibilidadeDs160(
+                'permitir',
+                'Falta ao CASV confirmada pela equipe e prazo de 48 horas cumprido. Você pode solicitar a análise de vários campos do DS-160.',
+                {
+                    excecao_falta_casv: true,
+                    marco_48h: new Date(marco48h).toISOString(),
+                    falta_casv_confirmada: true,
+                    datas
+                }
+            );
         }
     }
 
     if (dataCasv && diasCasv < 0) {
-        return resultadoElegibilidadeDs160('encaminhar_equipe', 'Não foi possível confirmar a falta ao CASV. A equipe verificará seu agendamento.', { datas });
+        return resultadoElegibilidadeDs160(
+            'encaminhar_equipe',
+            'Não foi possível confirmar a falta ao CASV. A equipe verificará seu agendamento.',
+            { datas }
+        );
     }
 
     // O bloqueio regular de cinco dias é contado em relação à entrevista.
     if (dataEntrevista && diasEntrevista <= 5) {
-        return resultadoElegibilidadeDs160('bloquear', `ATENÇÃO: Por causa da data do seu agendamento (${dataEntrevista.exibicao}), alterações no DS-160 precisam ser tratadas diretamente com a equipe. Fale conosco antes de prosseguir.`, { datas });
+        return resultadoElegibilidadeDs160(
+            'bloquear',
+            `ATENÇÃO: Por causa da data do seu agendamento (${dataEntrevista.exibicao}), alterações no DS-160 precisam ser tratadas diretamente com a equipe. Fale conosco antes de prosseguir.`,
+            { datas }
+        );
     }
 
-    if (!historico || historico.houve_alteracao_anterior !== false) {
-        return resultadoElegibilidadeDs160('encaminhar_equipe', 'Sua solicitação precisa ser tratada diretamente com a equipe. Fale conosco antes de prosseguir.');
-    }
-    return resultadoElegibilidadeDs160('permitir', 'Você pode solicitar a análise de alterações nos campos do seu DS-160.', { datas });
+    return resultadoElegibilidadeDs160(
+        'permitir',
+        'Você pode solicitar a análise de alterações nos campos do seu DS-160.',
+        { datas }
+    );
 }
 
 // 2. MEU PROCESSO — dados do cliente (protegido por token)

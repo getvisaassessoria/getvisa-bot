@@ -499,7 +499,8 @@
             <div class="msg-feedback" id="feedbackModal"></div>
 
             <div class="aviso ativo" style="display:block; margin-bottom:18px;">
-                <strong>ATENÇÃO: Seu DS-160 enviado não pode ser editado.</strong> Se a equipe orientar uma alteração, poderá ser necessário gerar outro DS-160 e um novo número. A equipe também verificará a atualização única do número no perfil de agendamento.
+                <strong>Solicitação de análise:</strong>
+<span id="textoAvisoElegibilidadeModal"></span>
                 <div id="contextoAgendamentoCorrecao" style="margin-top:8px;"></div>
                 <div id="alertaPrazoAgendamento" style="display:none; margin-top:8px;"></div>
             </div>
@@ -1102,6 +1103,13 @@ function renderizarProcesso() {
             const entrevista = ag.entrevista?.data ? `Entrevista: ${escapar(ag.entrevista.data)}` : 'Entrevista: sem data cadastrada';
             resumo.innerHTML = `<strong>Datas cadastradas:</strong> ${casv} · ${entrevista}`;
             const eleg = dadosProcesso?.elegibilidade_ds160;
+            const textoAviso = document.getElementById('textoAvisoElegibilidadeModal');
+
+            if (textoAviso) {
+            textoAviso.textContent = eleg?.permitir_solicitacao === true
+                ? 'Não consta alteração anterior no seu DS-160, e as datas do seu agendamento permitem solicitar uma análise. O formulário enviado não será alterado automaticamente. A equipe avaliará os campos informados e orientará você sobre os próximos passos.'
+                : (eleg?.motivo || 'A equipe precisa verificar seu histórico e os dados do agendamento antes de liberar uma solicitação.');
+        }
             alerta.textContent = eleg?.motivo || '';
             alerta.style.display = eleg?.excecao_falta_casv ? 'block' : 'none';
         }
