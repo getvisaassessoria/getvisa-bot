@@ -2981,9 +2981,6 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
     if (perfilUsado) {
         return resultadoElegibilidadeDs160('encaminhar_equipe', 'A atualização única do seu DS-160 já consta como utilizada. Fale com a equipe antes de prosseguir.');
     }
-    if (!historico || historico.houve_alteracao_anterior !== false) {
-        return resultadoElegibilidadeDs160('encaminhar_equipe', 'Sua solicitação precisa ser tratada diretamente com a equipe. Fale conosco antes de prosseguir.');
-    }
     if (['entrevista_realizada', 'visto_aprovado', 'visto_recusado', 'passaporte_retornado'].includes(etapaAtual)) {
         return resultadoElegibilidadeDs160('encaminhar_equipe', 'Seu processo chegou a uma etapa que exige análise individual. Fale com a equipe.');
     }
@@ -3032,6 +3029,9 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
                     datas
                 });
             }
+            if (!historico || historico.houve_alteracao_anterior !== false) {
+                return resultadoElegibilidadeDs160('encaminhar_equipe', 'Sua solicitação precisa ser tratada diretamente com a equipe. Fale conosco antes de prosseguir.');
+            }
             return resultadoElegibilidadeDs160('permitir', 'Falta ao CASV confirmada pela equipe e prazo de 48 horas cumprido. Você pode solicitar a análise de vários campos do DS-160.', {
                 excecao_falta_casv: true,
                 marco_48h: new Date(marco48h).toISOString(),
@@ -3050,6 +3050,9 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
         return resultadoElegibilidadeDs160('bloquear', `ATENÇÃO: Por causa da data do seu agendamento (${dataEntrevista.exibicao}), alterações no DS-160 precisam ser tratadas diretamente com a equipe. Fale conosco antes de prosseguir.`, { datas });
     }
 
+    if (!historico || historico.houve_alteracao_anterior !== false) {
+        return resultadoElegibilidadeDs160('encaminhar_equipe', 'Sua solicitação precisa ser tratada diretamente com a equipe. Fale conosco antes de prosseguir.');
+    }
     return resultadoElegibilidadeDs160('permitir', 'Você pode solicitar a análise de alterações nos campos do seu DS-160.', { datas });
 }
 
