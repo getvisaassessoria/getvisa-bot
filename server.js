@@ -2944,6 +2944,50 @@ function resultadoElegibilidadeDs160(status, motivo, extras = {}) {
     return { status, permitir_solicitacao: status === 'permitir', encaminhar_equipe: status === 'encaminhar_equipe', motivo, ...extras };
 }
 
+function interpretarDataHoraAgendamentoCasv(etapa) {
+    const valor = etapa?.data_agendado_casv;
+
+    // A coluna é timestamp sem fuso; interpretamos como horário de São Paulo.
+    if (valor !== null && valor !== undefined && String(valor).trim()) {
+        const texto = String(valor).trim();
+
+        // Se o valor já vier com fuso explícito, respeita esse fuso.
+        if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(texto)) {
+            const comFuso = new Date(texto);
+            return Number.isNaN(comFuso.getTime()) ? null : comFuso;
+        }
+
+        const partes = texto.match(
+            /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/
+        );
+        if (!partes) return null;
+
+        const [, ano, mes, dia, hora, minuto, segundo = '00'] = partes;
+        const y = Number(ano);
+        const mo = Number(mes);
+        const d = Number(dia);
+        const h = Number(hora);
+        const mi = Number(minuto);
+        const s = Number(segundo);
+
+        const dataValida = new Date(Date.UTC(y, mo - 1, d));
+        if (
+            dataValida.getUTCFullYear() !== y ||
+            dataValida.getUTCMonth() !== mo - 1 ||
+            dataValida.getUTCDate() !== d ||
+            h > 23 || mi > 59 || s > 59
+        ) return null;
+
+        const resultado = new Date(
+            `${ano}-${mes}-${dia}T${hora}:${minuto}:${segundo}-03:00`
+        );
+        return Number.isNaN(resultado.getTime()) ? null : resultado;
+    }
+
+    // Compatibilidade com registros antigos que só têm data e hora no JSON.
+    return interpretarDataHoraCasv(etapa?.dados_casv);
+}
+
 async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
     const [histRes, alteracoesRes, perfilRes, formRes] = await Promise.all([
         supabase.from('ds160_historico_verificacao')
@@ -2964,25 +3008,60 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
             .maybeSingle()
     ]);
 
-    const erro = histRes.error || alteracoesRes.error || perfilRes.error || formRes.error;
+    const erro =
+        histRes.error ||
+        alteracoesRes.error ||
+        perfilRes.error ||
+        formRes.error;
+
     if (erro) throw erro;
 
     const historico = histRes.data;
     const alteracoes = alteracoesRes.data || [];
     const perfilUsado = !!perfilRes.data;
     const houveAlteracao =
-        historico?.houve_alteracao_anterior === true || alteracoes.length > 0;
+        historico?.houve_alteracao_anterior === true ||
+        alteracoes.length > 0;
 
     const dadosAgenda = etapa || {};
-    const dataCasv = dataCalendarioDS160(dadosAgenda.dados_casv?.data);
-    const dataEntrevista = dataCalendarioDS160(dadosAgenda.dados_entrevista?.data);
+
+    // As colunas timestamp do banco são a fonte principal.
+    // O JSON fica como fallback para registros antigos.
+    const converterDataAgenda = (valorBanco, valorLegado) => {
+        const valor = valorBanco || valorLegado;
+
+        // dataCalendarioDS160 recebe a parte da data, sem o horário do timestamp.
+        if (
+            typeof valor === 'string' &&
+            /^\d{4}-\d{2}-\d{2}[T ]/.test(valor)
+        ) {
+            return dataCalendarioDS160(valor.slice(0, 10));
+        }
+
+        return dataCalendarioDS160(valor);
+    };
+
+    const dataCasv = converterDataAgenda(
+        dadosAgenda.data_agendado_casv,
+        dadosAgenda.dados_casv?.data
+    );
+
+    const dataEntrevista = converterDataAgenda(
+        dadosAgenda.data_agendado_entrevista,
+        dadosAgenda.dados_entrevista?.data
+    );
+
     const agendaEsperada = [
         'agendamento_realizado',
         'treinamento_agendado',
         'treinamento_realizado'
     ].includes(etapaAtual);
+
     const temDadosAgenda = !!(
-        dadosAgenda.dados_casv || dadosAgenda.dados_entrevista
+        dadosAgenda.data_agendado_casv ||
+        dadosAgenda.data_agendado_entrevista ||
+        dadosAgenda.dados_casv ||
+        dadosAgenda.dados_entrevista
     );
 
     if (!formRes.data || formRes.data.status !== 'enviado') {
@@ -3034,6 +3113,7 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
     }
 
     const hoje = hojeCalendarioSaoPauloDS160();
+
     if (!hoje) {
         return resultadoElegibilidadeDs160(
             'encaminhar_equipe',
@@ -3063,9 +3143,10 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
         );
     }
 
-    // Se o horário do CASV já passou, só a falta registrada pela equipe pode abrir a exceção.
-    if (dataCasv && diasCasv <= 0 && dadosAgenda.dados_casv) {
-        const casvMarcado = interpretarDataHoraCasv(dadosAgenda.dados_casv);
+    // Para a falta ao CASV, usa o timestamp canônico do banco.
+    // O helper recorre ao JSON apenas se o timestamp não estiver disponível.
+    if (dataCasv && diasCasv <= 0) {
+        const casvMarcado = interpretarDataHoraAgendamentoCasv(dadosAgenda);
 
         if (!casvMarcado) {
             return resultadoElegibilidadeDs160(
@@ -3093,7 +3174,8 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
                 );
             }
 
-            const marco48h = casvMarcado.getTime() + 48 * 60 * 60 * 1000;
+            const marco48h =
+                casvMarcado.getTime() + 48 * 60 * 60 * 1000;
 
             if (Date.now() < marco48h) {
                 return resultadoElegibilidadeDs160(
@@ -5316,38 +5398,41 @@ app.post(
         // PROTEÇÃO: nunca regride se entrevista já foi realizada
         // ============================================================
         const ETAPAS_BLOQUEADAS = [
-            'entrevista_realizada',
-            'visto_aprovado',
-            'visto_recusado',
-            'passaporte_retornado'
-        ];
+    'entrevista_realizada',
+    'visto_aprovado',
+    'visto_recusado',
+    'passaporte_retornado'
+];
 
-        // 🆕 Busca a etapa e os dados antigos para comparar
-        const { data: etapaAtualData } = await supabase
-            .from('etapas_processo')
-            .select('etapa_atual, dados_casv, dados_entrevista') 
-            .eq('cliente_telefone', telefone)
-            .maybeSingle();
+// 🆕 Busca a etapa e os dados antigos para comparar
+// ✅ AJUSTE 1: select expandido para trazer também as datas agendadas
+const { data: etapaAtualData, error: etapaAtualError } = await supabase
+    .from('etapas_processo')
+    .select('etapa_atual, data_agendado_casv, data_agendado_entrevista, dados_casv, dados_entrevista')
+    .eq('cliente_telefone', telefone)
+    .maybeSingle();
 
-        // 🆕 TRAVA DE SEGURANÇA: Evita envio duplicado de WhatsApp/E-mail
-        const dadosCasvAntigos = etapaAtualData?.dados_casv || {};
-        const dadosEntrevistaAntigos = etapaAtualData?.dados_entrevista || {};
-        
-        const isDuplicado = 
-            (casv.data === dadosCasvAntigos.data && casv.hora === dadosCasvAntigos.hora) &&
-            (entrevista.data === dadosEntrevistaAntigos.data && entrevista.hora === dadosEntrevistaAntigos.hora) &&
-            (casv.data && casv.data !== 'A definir');
+if (etapaAtualError) throw etapaAtualError;
 
-        if (isDuplicado) {
-            console.log(`🛡️ Agendamento idêntico já registrado. Pulando envio de WhatsApp/E-mail para ${telefone}.`);
-            return res.json({ 
-                success: true, 
-                message: 'Este agendamento já foi registrado anteriormente. Nenhuma mensagem duplicada foi enviada.',
-                data: { casv, entrevista, protocolo: req.protocolo || null, comunicacoes: { email: false, whatsapp: false } }
-            });
-        }
+// 🆕 TRAVA DE SEGURANÇA: Evita envio duplicado de WhatsApp/E-mail
+const dadosCasvAntigos = etapaAtualData?.dados_casv || {};
+const dadosEntrevistaAntigos = etapaAtualData?.dados_entrevista || {};
 
-        const etapaAtualNome = etapaAtualData?.etapa_atual || 'formulario_enviado';
+const isDuplicado =
+    (casv.data === dadosCasvAntigos.data && casv.hora === dadosCasvAntigos.hora) &&
+    (entrevista.data === dadosEntrevistaAntigos.data && entrevista.hora === dadosEntrevistaAntigos.hora) &&
+    (casv.data && casv.data !== 'A definir');
+
+if (isDuplicado) {
+    console.log(`🛡️ Agendamento idêntico já registrado. Pulando envio de WhatsApp/E-mail para ${telefone}.`);
+    return res.json({
+        success: true,
+        message: 'Este agendamento já foi registrado anteriormente. Nenhuma mensagem duplicada foi enviada.',
+        data: { casv, entrevista, protocolo: req.protocolo || null, comunicacoes: { email: false, whatsapp: false } }
+    });
+}
+
+const etapaAtualNome = etapaAtualData?.etapa_atual || 'formulario_enviado';
 const estaBloqueada = ETAPAS_BLOQUEADAS.includes(etapaAtualNome);
 
 const etapaParaGravar = estaBloqueada ? etapaAtualNome : 'agendado_casv';
@@ -5358,62 +5443,88 @@ if (estaBloqueada) {
     console.log(`✅ Etapa avança/atualiza para agendado_casv (de: ${etapaAtualNome})`);
 }
 
-// Upsert com etapa protegida
-await supabase.from('etapas_processo').upsert({
-    cliente_telefone: telefone,
-    etapa_atual: etapaParaGravar,
-    data_agendado_casv: new Date().toISOString(),
-    dados_casv: casv,
-    dados_entrevista: entrevista,
-    protocolo_ds160: req.protocolo || null,
-    data_atualizacao: new Date().toISOString(),
-    updated_at: new Date().toISOString()
-}, { onConflict: 'cliente_telefone' });
+// ============================================================
+// ✅ AJUSTE 2: calcular timestamps + flags ANTES do upsert
+// ============================================================
+const timestampCasvNovo = formatarTimestampLocalAgendamento(casv);
+const timestampEntrevistaNovo = formatarTimestampLocalAgendamento(entrevista);
+
+const casvTemData = casv.data && casv.data !== 'A definir';
+const entrevistaTemData = entrevista.data && entrevista.data !== 'A definir';
+
+// ============================================================
+// ✅ AJUSTE 3: upsert com preservação inteligente das datas
+//    - Se o PDF trouxe data COM horário → grava o timestamp novo
+//    - Se o PDF trouxe data SEM horário (timestamp null) → grava null
+//      (NÃO herda horário antigo de outra data)
+//    - Se o PDF NÃO trouxe data ('A definir'/vazio) → preserva o valor antigo
+// ============================================================
+const { error: erroEtapa } = await supabase
+    .from('etapas_processo')
+    .upsert({
+        cliente_telefone: telefone,
+        etapa_atual: etapaParaGravar,
+
+        data_agendado_casv: timestampCasvNovo ||
+            (casvTemData ? null : etapaAtualData?.data_agendado_casv || null),
+
+        data_agendado_entrevista: timestampEntrevistaNovo ||
+            (entrevistaTemData ? null : etapaAtualData?.data_agendado_entrevista || null),
+
+        dados_casv: casv,
+        dados_entrevista: entrevista,
+        protocolo_ds160: req.protocolo || null,
+        data_atualizacao: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+    }, { onConflict: 'cliente_telefone' });
+
+if (erroEtapa) throw erroEtapa;
 
 let emailEnviado = false;
-        if (cliente.email) {
-            try {
-                const emailOptions = {
-                    from: 'GetVisa <contato@getvisa.com.br>',
-                    to: cliente.email,
-                    subject: `📋 Confirmação de Agendamento - ${cliente.nome}`,
-                    html: `<h2>✅ Olá ${cliente.nome}!</h2><p>Seus agendamentos foram confirmados!</p><h3>📍 CASV (Coleta Biométrica)</h3><p><strong>📅 Data:</strong> ${casv.data || 'A definir'}</p><p><strong>⏰ Horário:</strong> ${casv.hora || 'A definir'}</p><p><strong>📍 Local:</strong> ${casv.local || 'A definir'}</p><h3>📍 ENTREVISTA NO CONSULADO</h3><p><strong>📅 Data:</strong> ${entrevista.data || 'A definir'}</p><p><strong>⏰ Horário:</strong> ${entrevista.hora || 'A definir'}</p><p><strong>📍 Local:</strong> ${entrevista.local || 'A definir'}</p>${req.protocolo ? `<p><strong>📋 Protocolo DS-160:</strong> ${req.protocolo}</p>` : ''}<hr><p><strong>⚠️ IMPORTANTE:</strong></p><ul><li>Leve a <strong>CONFIRMATION IMPRESSA</strong></li><li>Leve seu <strong>PASSAPORTE(S)</strong></li><li>Chegue com 30 minutos de antecedência</li></ul><p>📎 Em anexo o PDF oficial do agendamento.</p><p>🌟 Boa sorte! Estamos com você!</p>`,
-                    attachments: [{ filename: `Agendamento_${cliente.nome.replace(/[^a-zA-Z0-9]/g,'_')}.pdf`, content: req.file.buffer.toString('base64') }]
-                };
-                await resend.emails.send(emailOptions);
-                emailEnviado = true;
-            } catch (e) {}
-        }
+if (cliente.email) {
+    try {
+        const emailOptions = {
+            from: 'GetVisa <contato@getvisa.com.br>',
+            to: cliente.email,
+            subject: `📋 Confirmação de Agendamento - ${cliente.nome}`,
+            html: `<h2>✅ Olá ${cliente.nome}!</h2><p>Seus agendamentos foram confirmados!</p><h3>📍 CASV (Coleta Biométrica)</h3><p><strong>📅 Data:</strong> ${casv.data || 'A definir'}</p><p><strong>⏰ Horário:</strong> ${casv.hora || 'A definir'}</p><p><strong>📍 Local:</strong> ${casv.local || 'A definir'}</p><h3>📍 ENTREVISTA NO CONSULADO</h3><p><strong>📅 Data:</strong> ${entrevista.data || 'A definir'}</p><p><strong>⏰ Horário:</strong> ${entrevista.hora || 'A definir'}</p><p><strong>📍 Local:</strong> ${entrevista.local || 'A definir'}</p>${req.protocolo ? `<p><strong>📋 Protocolo DS-160:</strong> ${req.protocolo}</p>` : ''}<hr><p><strong>⚠️ IMPORTANTE:</strong></p><ul><li>Leve a <strong>CONFIRMATION IMPRESSA</strong></li><li>Leve seu <strong>PASSAPORTE(S)</strong></li><li>Chegue com 30 minutos de antecedência</li></ul><p>📎 Em anexo o PDF oficial do agendamento.</p><p>🌟 Boa sorte! Estamos com você!</p>`,
+            attachments: [{ filename: `Agendamento_${cliente.nome.replace(/[^a-zA-Z0-9]/g,'_')}.pdf`, content: req.file.buffer.toString('base64') }]
+        };
+        await resend.emails.send(emailOptions);
+        emailEnviado = true;
+    } catch (e) {}
+}
 
-        let whatsEnviado = false;
-        try {
-            const todosMembros = resultado.dados?.todosMembros || [];
-            let mensagem = `✅ *AGENDAMENTOS CONFIRMADOS - GETVISA*\n\nOlá *${cliente.nome.split(' ')[0]}*! Seus agendamentos foram realizados com sucesso!`;
-            if (todosMembros.length) {
-                mensagem += `\n\n👨‍👩‍👧‍👦 *Membros da família:*\n`;
-                todosMembros.forEach((m, i) => mensagem += `   ${i+1}️⃣ ${m}\n`);
-            }
-            if (req.protocolo) mensagem += `\n📋 *Protocolo DS-160:* ${req.protocolo}`;
-            mensagem += `\n\n📍 *CASV (Coleta Biométrica):*\n📅 ${casv.data || 'A definir'}\n⏰ ${casv.hora || 'A definir'}\n📍 ${casv.local || 'A definir'}\n\n📍 *ENTREVISTA NO CONSULADO:*\n📅 ${entrevista.data || 'A definir'}\n⏰ ${entrevista.hora || 'A definir'}\n📍 ${entrevista.local || 'A definir'}\n\n⚠️ *IMPORTANTE:*\n• Leve a *CONFIRMATION IMPRESSA*\n• Leve seu *PASSAPORTE(S)*\n• Chegue com 30 minutos de antecedência\n\n📎 O PDF oficial foi enviado para seu e-mail.\n\n📱 Dúvidas? [Fale com nosso especialista](https://wa.me/5521974601812)\n\n🌟 *Boa sorte! Estamos com você!*`;
-            await enviarWhatsApp(telefone, mensagem);
-            whatsEnviado = true;
-        } catch (e) {}
+let whatsEnviado = false;
+try {
+    const todosMembros = resultado.dados?.todosMembros || [];
+    let mensagem = `✅ *AGENDAMENTOS CONFIRMADOS - GETVISA*\n\nOlá *${cliente.nome.split(' ')[0]}*! Seus agendamentos foram realizados com sucesso!`;
+    if (todosMembros.length) {
+        mensagem += `\n\n👨‍👩‍👧‍👦 *Membros da família:*\n`;
+        todosMembros.forEach((m, i) => mensagem += `   ${i+1}️⃣ ${m}\n`);
+    }
+    if (req.protocolo) mensagem += `\n📋 *Protocolo DS-160:* ${req.protocolo}`;
+    mensagem += `\n\n📍 *CASV (Coleta Biométrica):*\n📅 ${casv.data || 'A definir'}\n⏰ ${casv.hora || 'A definir'}\n📍 ${casv.local || 'A definir'}\n\n📍 *ENTREVISTA NO CONSULADO:*\n📅 ${entrevista.data || 'A definir'}\n⏰ ${entrevista.hora || 'A definir'}\n📍 ${entrevista.local || 'A definir'}\n\n⚠️ *IMPORTANTE:*\n• Leve a *CONFIRMATION IMPRESSA*\n• Leve seu *PASSAPORTE(S)*\n• Chegue com 30 minutos de antecedência\n\n📎 O PDF oficial foi enviado para seu e-mail.\n\n📱 Dúvidas? [Fale com nosso especialista](https://wa.me/5521974601812)\n\n🌟 *Boa sorte! Estamos com você!*`;
+    await enviarWhatsApp(telefone, mensagem);
+    whatsEnviado = true;
+} catch (e) {}
 
-        // Só atualiza status do cliente se não estiver bloqueado
+// Só atualiza status do cliente se não estiver bloqueado
 if (!estaBloqueada) {
     await supabase.from('clientes')
         .update({ status: 'agendado_casv', updated_at: new Date().toISOString() })
         .eq('telefone', telefone);
+
     console.log(`✅ Status cliente atualizado para agendado_casv`);
 } else {
     console.log(`🛡️ Status cliente preservado: ${etapaAtualNome}`);
 }
 
-        res.json({ success: true, message: 'PDF processado e enviado com sucesso!', data: { casv, entrevista, protocolo: req.protocolo || null, comunicacoes: { email: emailEnviado, whatsapp: whatsEnviado } } });
-    } catch (error) {
-        console.error('❌ Erro no upload do PDF:', error);
-        res.status(500).json({ success: false, message: 'Erro ao processar PDF', error: error.message });
-    }
+res.json({ success: true, message: 'PDF processado e enviado com sucesso!', data: { casv, entrevista, protocolo: req.protocolo || null, comunicacoes: { email: emailEnviado, whatsapp: whatsEnviado } } });
+} catch (error) {
+    console.error('❌ Erro no upload do PDF:', error);
+    res.status(500).json({ success: false, message: 'Erro ao processar PDF', error: error.message });
+}
 });
 
 app.post('/api/webhook/zapi', async (req, res) => {
@@ -5902,6 +6013,28 @@ function interpretarDataHoraCasv(dadosCasv) {
     return Number.isNaN(resultado.getTime()) ? null : resultado;
 }
 
+function formatarTimestampLocalAgendamento(dadosAgendamento) {
+    const dataHora = interpretarDataHoraCasv(dadosAgendamento);
+    if (!dataHora) return null;
+
+    const partes = Object.fromEntries(
+        new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'America/Sao_Paulo',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hourCycle: 'h23'
+        })
+            .formatToParts(dataHora)
+            .map(({ type, value }) => [type, value])
+    );
+
+    return `${partes.year}-${partes.month}-${partes.day} ${partes.hour}:${partes.minute}:${partes.second}`;
+}
+
 app.post('/api/admin/clientes/:id/confirmar-falta-casv', auth.verificarAdmin, async (req, res) => {
     try {
         const clienteId = String(req.params.id || '');
@@ -5922,18 +6055,18 @@ app.post('/api/admin/clientes/:id/confirmar-falta-casv', auth.verificarAdmin, as
 
         const { data: etapa, error: etapaError } = await supabase
             .from('etapas_processo')
-            .select('dados_casv, updated_at, created_at')
+            .select('data_agendado_casv, dados_casv, updated_at, created_at')
             .eq('id_cliente', clienteId)
             .order('updated_at', { ascending: false })
             .order('created_at', { ascending: false })
             .limit(1)
             .maybeSingle();
         if (etapaError) throw etapaError;
-        if (!etapa?.dados_casv) {
+        if (!etapa?.data_agendado_casv && !etapa?.dados_casv) {
             return res.status(409).json({ success: false, message: 'Não há agendamento CASV cadastrado para este cliente.' });
         }
 
-        const casvAgendadoEm = interpretarDataHoraCasv(etapa.dados_casv);
+        const casvAgendadoEm = interpretarDataHoraAgendamentoCasv(etapa);
         if (!casvAgendadoEm) {
             return res.status(409).json({ success: false, message: 'O agendamento CASV não tem data e horário válidos. Corrija o cadastro antes de confirmar a falta.' });
         }
