@@ -38,6 +38,9 @@
         .btn-atualizar:disabled { opacity: 0.6; cursor: not-allowed; }
         .btn-link-treinamento { background: #0b7a53; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; margin-left: 5px; }
         .btn-link-treinamento:disabled { opacity: 0.6; cursor: wait; }
+        .btn-falta-casv { background: #a63b00; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; margin-top: 5px; }
+        .btn-falta-casv:hover { background: #7f2d00; }
+        .falta-casv-status { color: #8a2d00; font-size: 11px; margin-top: 5px; line-height: 1.4; }
 
         .loading { text-align: center; padding: 40px; }
         .spinner { border: 4px solid #f3f3f3; border-top: 4px solid #003366; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; margin: 0 auto; }
@@ -255,8 +258,96 @@ function renderClientes(clientes) {
         botaoLink.textContent = '🔗 Link de treinamento';
         botaoLink.addEventListener('click', () => gerarLinkTreinamento(cliente.id, botaoLink));
         acoes.appendChild(botaoLink);
+
+        if (cliente.falta_casv_confirmada) {
+            const statusFalta = document.createElement('div');
+            statusFalta.className = 'falta-casv-status';
+            const confirmadoEm = cliente.falta_casv_confirmado_em
+                ? new Date(cliente.falta_casv_confirmado_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+                : 'registrada';
+            statusFalta.textContent = `✅ Falta ao CASV confirmada em ${confirmadoEm}`;
+            acoes.appendChild(statusFalta);
+        } else if (cliente.dados_casv?.data && (cliente.dados_casv?.hora || cliente.dados_casv?.horario)) {
+            const botaoFalta = document.createElement('button');
+            botaoFalta.type = 'button';
+            botaoFalta.className = 'btn-falta-casv';
+            botaoFalta.textContent = '⚠️ Registrar falta CASV';
+            botaoFalta.addEventListener('click', () => confirmarFaltaCasv(
+                cliente.id,
+                cliente.dados_casv.data,
+                cliente.dados_casv.hora || cliente.dados_casv.horario,
+                botaoFalta
+            ));
+            acoes.appendChild(botaoFalta);
+        }
+        const botaoDs160 = document.createElement('button');
+        botaoDs160.type = 'button';
+        botaoDs160.className = 'btn-link-treinamento';
+        botaoDs160.textContent = '🧾 Controle DS-160';
+        botaoDs160.addEventListener('click', () => controlarHistoricoDs160(cliente.id));
+        acoes.appendChild(botaoDs160);
         body.appendChild(tr);
     });
+}
+
+async function controlarHistoricoDs160(clienteId) {
+    try {
+        const base = `/api/admin/clientes/${encodeURIComponent(clienteId)}/ds160-controle`;
+        const carregar = async () => {
+            const r = await fetch(base, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } });
+            const d = await r.json();
+            if (r.status === 401) { window.location.replace('/login'); throw new Error('Sessão expirada.'); }
+            if (!r.ok || !d.success) throw new Error(d.message || 'Falha ao carregar o controle.');
+            return d;
+        };
+        let estado = await carregar();
+        const resumo = () => {
+            const verificado = estado.historico ? (estado.historico.houve_alteracao_anterior ? 'sim' : 'não') : 'não verificado';
+            const quantidade = estado.alteracoes?.length || 0;
+            const numeroUsado = estado.atualizacao_perfil ? 'SIM' : 'NÃO';
+            return `Histórico anterior: ${verificado}\nAlterações concluídas registradas: ${quantidade}\nAtualização única do número no perfil usada: ${numeroUsado}`;
+        };
+        const acao = window.prompt(`${resumo()}\n\nEscolha uma ação:\n1 = Verificar histórico anterior\n2 = Registrar alteração concluída\n3 = Marcar atualização única do número como usada\nCancelar = fechar`);
+        if (!acao) return;
+        let response;
+        if (acao.trim() === '1') {
+            const resposta = window.prompt('Já houve alguma alteração do DS-160 efetivamente concluída antes deste controle? Digite SIM ou NAO.');
+            if (!resposta || !['SIM', 'NAO', 'NÃO'].includes(resposta.trim().toUpperCase())) return;
+            const observacao = window.prompt('Observação do histórico (opcional):') || '';
+            response = await fetch(`${base}/verificar-historico`, {
+                method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({ houve_alteracao_anterior: ['SIM'].includes(resposta.trim().toUpperCase()), observacao })
+            });
+        } else if (acao.trim() === '2') {
+            if (!estado.historico) { window.alert('Verifique primeiro o histórico anterior.'); return; }
+            const camposTexto = window.prompt('Informe os campos alterados, separados por vírgula:');
+            if (!camposTexto) return;
+            const observacao = window.prompt('Descreva a alteração concluída e confirme que um novo DS-160 foi gerado:');
+            if (!observacao) return;
+            response = await fetch(`${base}/alteracao-concluida`, {
+                method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({ campos: camposTexto.split(',').map(v => v.trim()).filter(Boolean), observacao })
+            });
+        } else if (acao.trim() === '3') {
+            const maisRecente = estado.alteracoes?.[0];
+            if (!maisRecente) { window.alert('Registre primeiro uma alteração concluída.'); return; }
+            if (!window.confirm('Confirma que a única atualização do número DS-160 no perfil de agendamento foi usada agora? Esta ação não pode ser repetida.')) return;
+            response = await fetch(`${base}/atualizacao-numero-usada`, {
+                method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({ alteracao_id: maisRecente.id })
+            });
+        } else {
+            return;
+        }
+        const result = await response.json();
+        if (response.status === 401) { window.location.replace('/login'); return; }
+        if (!response.ok || !result.success) throw new Error(result.message || 'Não foi possível registrar a ação.');
+        window.alert(result.message);
+        await loadClientes();
+    } catch (error) {
+        console.error('Erro no controle DS-160:', error);
+        showAlert('❌ ' + error.message, 'error');
+    }
 }
 
 async function gerarLinkTreinamento(clienteId, botao) {
@@ -347,6 +438,42 @@ function mostrarLinkTreinamento(link) {
     modal.addEventListener('click', event => {
         if (event.target === modal) modal.remove();
     });
+}
+
+async function confirmarFaltaCasv(clienteId, dataCasv, horaCasv, botao) {
+    const confirmar = window.confirm(
+        `Confirme a falta ao CASV de ${dataCasv} às ${horaCasv}.\n\n` +
+        'Registre somente após confirmar que o cliente não compareceu. O marco de 48 horas será contado do horário agendado.'
+    );
+    if (!confirmar) return;
+
+    botao.disabled = true;
+    const textoOriginal = botao.textContent;
+    botao.textContent = 'Registrando...';
+    try {
+        const response = await fetch(`/api/admin/clientes/${encodeURIComponent(clienteId)}/confirmar-falta-casv`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({ confirmar_falta: true })
+        });
+        const result = await response.json();
+        if (response.status === 401) {
+            window.location.replace('/login');
+            return;
+        }
+        if (!response.ok || !result.success) {
+            showAlert('❌ ' + (result.message || 'Não foi possível registrar a falta.'), 'error');
+            return;
+        }
+        showAlert('✅ ' + result.message, 'success');
+        await loadClientes();
+    } catch (error) {
+        console.error('Erro ao registrar falta ao CASV:', error);
+        showAlert('❌ Erro de conexão ao registrar a falta.', 'error');
+    } finally {
+        botao.disabled = false;
+        botao.textContent = textoOriginal;
+    }
 }
 
 function abrirModal(telefone, nome) {

@@ -468,14 +468,16 @@
             <div class="card">
                 <h3>✏️ Precisa corrigir alguma informação?</h3>
                 <p style="color:#666; font-size:14px; margin-bottom:15px;">
-                    Se você identificou algum dado errado no seu DS-160, pode solicitar a correção
-                    aqui mesmo. Nossa equipe vai analisar e aprovar rapidamente.
+                    Solicite a análise da equipe antes de qualquer providência. Nada será alterado automaticamente.
                 </p>
 
                 <div class="acoes-rapidas">
-                    <button class="btn-acao primario" onclick="abrirModalCorrecao()">
-                        ✏️ Corrigir 1 campo específico
-                    </button>
+                    <div id="mensagemElegibilidadeDs160" class="aviso-reenvio" style="display:none; width:100%;"></div>
+                    <div id="acoesDs160" style="width:100%;">
+                        <button class="btn-acao primario" id="btnAbrirSolicitacaoDs160" onclick="abrirModalCorrecao()">
+                            ✏️ Solicitar alteração do DS-160
+                        </button>
+                    </div>
                 </div>
             </div>
 
@@ -491,29 +493,27 @@
         <!-- Modal de correção de campo -->
     <div class="modal-full" id="modalCorrecao">
         <div class="caixa">
-            <h3>✏️ Corrigir campo do DS-160</h3>
-            <p class="desc">Selecione o campo que você quer corrigir e informe o valor correto.</p>
+            <h3>✏️ Solicitar alteração do DS-160</h3>
+            <p class="desc">Inclua um ou mais campos na mesma solicitação. A equipe analisará o pedido; nada será alterado automaticamente.</p>
 
             <div class="msg-feedback" id="feedbackModal"></div>
 
-            <div class="field">
-                <label>Qual campo você quer corrigir? *</label>
-                <select id="selectCampo" onchange="aoSelecionarCampo()">
-                    <option value="">Selecione o campo...</option>
-                </select>
-                <div class="atual" id="valorAtual" style="display:none;"></div>
+            <div class="aviso ativo" style="display:block; margin-bottom:18px;">
+                <strong>Solicitação de análise:</strong>
+<span id="textoAvisoElegibilidadeModal"></span>
+                <div id="contextoAgendamentoCorrecao" style="margin-top:8px;"></div>
+                <div id="alertaPrazoAgendamento" style="display:none; margin-top:8px;"></div>
             </div>
+            <label style="display:flex; gap:8px; align-items:flex-start; margin:0 0 16px; font-size:13px; color:#555;">
+                <input type="checkbox" id="confirmouAvisos" style="margin-top:3px;">
+                <span>Li e entendi. A equipe analisará meu caso antes de orientar qualquer alteração.</span>
+            </label>
 
-            <div class="aviso" id="avisoComplexidade"></div>
-
-            <div class="field" id="fieldNovoValor" style="display: none;">
-                <label>Novo valor *</label>
-                <input type="text" id="inputNovoValor" placeholder="Digite o valor correto">
-            </div>
-
-            <div class="field" id="fieldMotivo" style="display: none;">
-                <label>Motivo da alteração *</label>
-                <textarea id="inputMotivo" placeholder="Ex: data correta é 1973, não 1972"></textarea>
+            <div id="listaCamposAlteracao"></div>
+            <button type="button" class="btn-acao" style="width:100%; margin:0 0 18px;" onclick="adicionarCampoAlteracao()">＋ Adicionar outro campo</button>
+            <div class="field" id="fieldMotivo">
+                <label>Motivo da solicitação *</label>
+                <textarea id="inputMotivo" maxlength="2000" placeholder="Explique por que esses dados precisam ser corrigidos"></textarea>
             </div>
 
             <div class="botoes">
@@ -882,6 +882,7 @@ function renderizarProcesso() {
     `;
 
                 container.innerHTML = html;
+            renderizarElegibilidadeDs160(d.elegibilidade_ds160);
 
             // FASE 3 — Mostra seção de correção (só se form foi enviado)
             if (d.formulario && d.formulario.enviado) {
@@ -979,134 +980,234 @@ function renderizarProcesso() {
 
         let dadosDoForm = null;
 
-                function popularSelectCampos() {
-            const select = document.getElementById('selectCampo');
-            if (!select) return;
+        function popularSelectCampos(select, selectedValue = '') {
             select.innerHTML = '<option value="">Selecione o campo...</option>';
-
-            // Agrupa por categoria
             const porCategoria = {};
             for (const [key, info] of Object.entries(CAMPOS_EDITAVEIS)) {
-                const cat = info.categoria || 'Outros';
-                if (!porCategoria[cat]) porCategoria[cat] = [];
-                porCategoria[cat].push({ key, info });
+                const categoria = info.categoria || 'Outros';
+                if (!porCategoria[categoria]) porCategoria[categoria] = [];
+                porCategoria[categoria].push({ key, info });
             }
-
-            // Renderiza optgroups
-            for (const [cat, campos] of Object.entries(porCategoria)) {
-                const optgroup = document.createElement('optgroup');
-                optgroup.label = cat;
+            for (const [categoria, campos] of Object.entries(porCategoria)) {
+                const grupo = document.createElement('optgroup');
+                grupo.label = categoria;
                 for (const { key, info } of campos) {
-                    const opt = document.createElement('option');
-                    opt.value = key;
-                    opt.textContent = info.label;
-                    optgroup.appendChild(opt);
+                    const option = document.createElement('option');
+                    option.value = key;
+                    option.textContent = info.label;
+                    grupo.appendChild(option);
                 }
-                select.appendChild(optgroup);
+                select.appendChild(grupo);
+            }
+            select.value = selectedValue;
+        }
+
+        function atualizarOpcoesCampos() {
+            const linhas = [...document.querySelectorAll('.campo-alteracao')];
+            const selecoes = linhas.map(l => l.querySelector('select').value).filter(Boolean);
+            for (const linha of linhas) {
+                const select = linha.querySelector('select');
+                const atual = select.value;
+                for (const option of select.options) {
+                    option.disabled = !!option.value && option.value !== atual && selecoes.includes(option.value);
+                }
             }
         }
 
+        function criarLinhaAlteracao() {
+            const linha = document.createElement('div');
+            linha.className = 'campo-alteracao';
+            linha.style.cssText = 'border:1px solid #d8dee8;border-radius:8px;padding:14px;margin-bottom:14px;background:#fafbfd;';
+            const label = document.createElement('label');
+            label.textContent = 'Campo a corrigir *';
+            label.style.cssText = 'display:block;font-weight:600;margin-bottom:6px;font-size:13px;color:#555;';
+            const select = document.createElement('select');
+            select.style.cssText = 'width:100%;padding:11px 14px;border:1px solid #ddd;border-radius:6px;font-size:14px;font-family:inherit;';
+            popularSelectCampos(select);
+            const atual = document.createElement('div');
+            atual.className = 'atual';
+            atual.style.display = 'none';
+            atual.style.cssText += ';background:#f1f4f8;padding:8px 12px;border-radius:6px;font-size:13px;color:#555;margin:8px 0;';
+            const labelNovo = document.createElement('label');
+            labelNovo.textContent = 'Novo valor *';
+            labelNovo.style.cssText = 'display:block;font-weight:600;margin:10px 0 6px;font-size:13px;color:#555;';
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.placeholder = 'Digite o valor correto';
+            input.maxLength = 2000;
+            input.style.cssText = 'width:100%;padding:11px 14px;border:1px solid #ddd;border-radius:6px;font-size:14px;font-family:inherit;';
+            const aviso = document.createElement('div');
+            aviso.className = 'aviso';
+            aviso.style.cssText = 'display:none;background:#fff3cd;border-left:4px solid #ffc107;padding:10px 12px;border-radius:6px;font-size:13px;color:#856404;margin-top:8px;';
+            const remover = document.createElement('button');
+            remover.type = 'button';
+            remover.textContent = 'Remover este campo';
+            remover.style.cssText = 'border:0;background:transparent;color:#a33;cursor:pointer;font-size:12px;margin-top:10px;';
+            select.addEventListener('change', () => { aoSelecionarCampo(select); atualizarOpcoesCampos(); });
+            remover.addEventListener('click', () => {
+                if (document.querySelectorAll('.campo-alteracao').length > 1) {
+                    linha.remove();
+                    atualizarOpcoesCampos();
+                }
+            });
+            linha.append(label, select, atual, labelNovo, input, aviso, remover);
+            return linha;
+        }
+
+        function adicionarCampoAlteracao() {
+            const lista = document.getElementById('listaCamposAlteracao');
+            if (lista.children.length >= 30) return;
+            lista.appendChild(criarLinhaAlteracao());
+            atualizarOpcoesCampos();
+        }
+
         function abrirModalCorrecao() {
+            if (!dadosProcesso?.elegibilidade_ds160?.permitir_solicitacao) {
+                renderizarElegibilidadeDs160(dadosProcesso?.elegibilidade_ds160);
+                return;
+            }
             const modal = document.getElementById('modalCorrecao');
             modal.classList.add('ativo');
-
-            document.getElementById('selectCampo').value = '';
-            document.getElementById('inputNovoValor').value = '';
+            atualizarAvisosAgendamento();
+            document.getElementById('confirmouAvisos').checked = false;
             document.getElementById('inputMotivo').value = '';
-            document.getElementById('valorAtual').style.display = 'none';
-            document.getElementById('fieldNovoValor').style.display = 'none';
-            document.getElementById('fieldMotivo').style.display = 'none';
-            document.getElementById('avisoComplexidade').classList.remove('ativo');
             document.getElementById('feedbackModal').classList.remove('ativo');
-
-            popularSelectCampos();
+            document.getElementById('listaCamposAlteracao').replaceChildren();
+            adicionarCampoAlteracao();
         }
 
         function fecharModalCorrecao() {
             document.getElementById('modalCorrecao').classList.remove('ativo');
         }
 
-        async function aoSelecionarCampo() {
-            const campo = document.getElementById('selectCampo').value;
-            if (!campo) {
-                document.getElementById('valorAtual').style.display = 'none';
-                document.getElementById('fieldNovoValor').style.display = 'none';
-                document.getElementById('fieldMotivo').style.display = 'none';
-                document.getElementById('avisoComplexidade').classList.remove('ativo');
-                return;
+        function dataAgendamentoUTC(valor) {
+            const texto = String(valor || '').trim();
+            let partes = texto.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+            if (partes) partes = [partes[0], partes[1], partes[2], partes[3]];
+            else {
+                const br = texto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+                if (!br) return null;
+                partes = [texto, br[3], br[2].padStart(2, '0'), br[1].padStart(2, '0')];
             }
+            const ano = Number(partes[1]), mes = Number(partes[2]), dia = Number(partes[3]);
+            const data = new Date(Date.UTC(ano, mes - 1, dia));
+            if (data.getUTCFullYear() !== ano || data.getUTCMonth() !== mes - 1 || data.getUTCDate() !== dia) return null;
+            return data.getTime();
+        }
 
-            const valorAtual = dadosDoForm?.[campo] || '';
-            const info = CAMPOS_EDITAVEIS[campo];
+        function atualizarAvisosAgendamento() {
+            const ag = dadosProcesso?.agendamentos || {};
+            const resumo = document.getElementById('contextoAgendamentoCorrecao');
+            const alerta = document.getElementById('alertaPrazoAgendamento');
+            const casv = ag.casv?.data ? `CASV: ${escapar(ag.casv.data)}` : 'CASV: sem data cadastrada';
+            const entrevista = ag.entrevista?.data ? `Entrevista: ${escapar(ag.entrevista.data)}` : 'Entrevista: sem data cadastrada';
+            resumo.innerHTML = `<strong>Datas cadastradas:</strong> ${casv} · ${entrevista}`;
+            const eleg = dadosProcesso?.elegibilidade_ds160;
+            const textoAviso = document.getElementById('textoAvisoElegibilidadeModal');
 
-            const elAtual = document.getElementById('valorAtual');
-            elAtual.innerHTML = `<strong>Valor atual:</strong> ${formatarValorExibicao(campo, valorAtual)}`;
-            elAtual.style.display = 'block';
+            if (textoAviso) {
+            textoAviso.textContent = eleg?.permitir_solicitacao === true
+                ? 'Não consta alteração anterior no seu DS-160, e as datas do seu agendamento permitem solicitar uma análise. O formulário enviado não será alterado automaticamente. A equipe avaliará os campos informados e orientará você sobre os próximos passos.'
+                : (eleg?.motivo || 'A equipe precisa verificar seu histórico e os dados do agendamento antes de liberar uma solicitação.');
+        }
+            alerta.textContent = eleg?.motivo || '';
+            alerta.style.display = eleg?.excecao_falta_casv ? 'block' : 'none';
+        }
 
-            const aviso = document.getElementById('avisoComplexidade');
-            if (AVISOS[campo]) {
-                aviso.textContent = AVISOS[campo];
-                aviso.classList.add('ativo');
+        function renderizarElegibilidadeDs160(elegibilidade) {
+            const caixa = document.getElementById('mensagemElegibilidadeDs160');
+            const acoes = document.getElementById('acoesDs160');
+            const botao = document.getElementById('btnAbrirSolicitacaoDs160');
+            const permitido = elegibilidade?.permitir_solicitacao === true;
+            acoes.style.display = permitido ? 'block' : 'none';
+            caixa.style.display = permitido && !elegibilidade?.excecao_falta_casv ? 'none' : 'block';
+            caixa.textContent = elegibilidade?.motivo || 'A equipe precisa verificar seu histórico e os dados do agendamento antes de liberar uma solicitação.';
+            if (elegibilidade?.datas) {
+                const { casv, entrevista } = elegibilidade.datas;
+                const detalhes = [casv && `CASV: ${casv}`, entrevista && `Entrevista: ${entrevista}`].filter(Boolean).join(' · ');
+                if (detalhes) caixa.textContent += ` Datas cadastradas: ${detalhes}.`;
+            }
+            if (permitido && elegibilidade?.excecao_falta_casv) {
+                caixa.style.background = '#e8f5e9';
+                caixa.style.color = '#1b5e20';
+                caixa.style.borderLeftColor = '#28a745';
             } else {
-                aviso.classList.remove('ativo');
+                caixa.style.background = '';
+                caixa.style.color = '';
+                caixa.style.borderLeftColor = '';
             }
+            if (botao) botao.textContent = elegibilidade?.excecao_falta_casv
+                ? '✏️ Solicitar análise de alteração do DS-160'
+                : '✏️ Solicitar alteração do DS-160';
+        }
 
-            const inputNovo = document.getElementById('inputNovoValor');
-            inputNovo.type = info.tipo === 'date' ? 'date' : 'text';
-            inputNovo.value = '';
-            document.getElementById('fieldNovoValor').style.display = 'block';
-            document.getElementById('fieldMotivo').style.display = 'block';
+        function aoSelecionarCampo(select) {
+            const linha = select.closest('.campo-alteracao');
+            const campo = select.value;
+            const atual = linha.querySelector('.atual');
+            const input = linha.querySelector('input');
+            const aviso = linha.querySelector('.aviso');
+            if (!campo) {
+                atual.style.display = 'none'; input.value = ''; aviso.style.display = 'none'; return;
+            }
+            const valorAtual = dadosDoForm?.[campo] ?? '';
+            atual.textContent = `Valor atual: ${formatarValorExibicao(campo, Array.isArray(valorAtual) ? valorAtual.join(', ') : valorAtual)}`;
+            atual.style.display = 'block';
+            input.type = CAMPOS_EDITAVEIS[campo].tipo === 'date' ? 'date' : 'text';
+            input.value = '';
+            aviso.textContent = AVISOS[campo] || '';
+            aviso.style.display = AVISOS[campo] ? 'block' : 'none';
         }
 
         async function enviarSolicitacao() {
-            const campo = document.getElementById('selectCampo').value;
-            const valorNovo = document.getElementById('inputNovoValor').value.trim();
             const motivo = document.getElementById('inputMotivo').value.trim();
+            const confirmouAvisos = document.getElementById('confirmouAvisos').checked;
             const feedback = document.getElementById('feedbackModal');
             const btn = document.getElementById('btnEnviarSolicitacao');
-
             feedback.classList.remove('ativo', 'sucesso', 'erro');
-
-            if (!campo) {
-                feedback.textContent = 'Selecione um campo.';
-                feedback.classList.add('ativo', 'erro');
-                return;
+            const alteracoes = [...document.querySelectorAll('.campo-alteracao')].map(linha => ({
+                campo: linha.querySelector('select').value,
+                valor_novo: linha.querySelector('input').value.trim()
+            }));
+            if (!dadosProcesso?.elegibilidade_ds160?.permitir_solicitacao) {
+                feedback.textContent = 'A solicitação está bloqueada até que a equipe verifique seu caso.';
+                feedback.classList.add('ativo', 'erro'); return;
             }
-            if (!valorNovo) {
-                feedback.textContent = 'Informe o novo valor.';
-                feedback.classList.add('ativo', 'erro');
-                return;
+            if (!confirmouAvisos) {
+                feedback.textContent = 'Confirme que leu os avisos antes de enviar.';
+                feedback.classList.add('ativo', 'erro'); return;
+            }
+            if (!alteracoes.length || alteracoes.some(a => !a.campo || !a.valor_novo)) {
+                feedback.textContent = 'Escolha um campo e informe o novo valor em cada item.';
+                feedback.classList.add('ativo', 'erro'); return;
+            }
+            if (new Set(alteracoes.map(a => a.campo)).size !== alteracoes.length) {
+                feedback.textContent = 'Cada campo deve aparecer apenas uma vez.';
+                feedback.classList.add('ativo', 'erro'); return;
             }
             if (!motivo) {
-                feedback.textContent = 'Informe o motivo da alteração.';
-                feedback.classList.add('ativo', 'erro');
-                return;
+                feedback.textContent = 'Informe o motivo da solicitação.';
+                feedback.classList.add('ativo', 'erro'); return;
             }
-
             btn.disabled = true;
             btn.textContent = 'Enviando...';
-
             try {
                 const token = localStorage.getItem(TOKEN_KEY);
                 const resp = await fetch('/api/portal/solicitar-alteracao-campo', {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${token}`
-                    },
-                    body: JSON.stringify({ campo, valor_novo: valorNovo, motivo })
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                    body: JSON.stringify({ alteracoes, motivo, confirmou_avisos: confirmouAvisos })
                 });
-
                 const data = await resp.json();
-
                 if (data.success) {
                     feedback.textContent = '✅ ' + data.message;
                     feedback.classList.add('ativo', 'sucesso');
-                    setTimeout(() => {
-                        fecharModalCorrecao();
-                        carregarSolicitacoes();
-                    }, 1800);
+                    setTimeout(() => { fecharModalCorrecao(); carregarSolicitacoes(); }, 1800);
                 } else {
+                    if (data.elegibilidade_ds160) {
+                        dadosProcesso.elegibilidade_ds160 = data.elegibilidade_ds160;
+                        renderizarElegibilidadeDs160(data.elegibilidade_ds160);
+                    }
                     feedback.textContent = '❌ ' + (data.message || 'Erro ao enviar');
                     feedback.classList.add('ativo', 'erro');
                 }
@@ -1144,7 +1245,7 @@ function renderizarProcesso() {
                     const statusClass = s.status;
                     const statusLabel = {
                         'pendente': '⏳ Em análise',
-                        'aprovada': '✅ Aprovada',
+                        'aprovada': '✅ Análise concluída',
                         'rejeitada': '❌ Rejeitada'
                     }[s.status] || s.status;
 
