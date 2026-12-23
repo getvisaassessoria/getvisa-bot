@@ -2989,7 +2989,7 @@ function interpretarDataHoraAgendamentoCasv(etapa) {
 }
 
 async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
-    const [histRes, alteracoesRes, perfilRes, formRes] = await Promise.all([
+    const [histRes, alteracoesRes, perfilRes, formRes, clienteStatusRes] = await Promise.all([
         supabase.from('ds160_historico_verificacao')
             .select('houve_alteracao_anterior, verificado_em')
             .eq('id_cliente', clienteId)
@@ -3005,6 +3005,10 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
         supabase.from('form_ds160')
             .select('id, status')
             .eq('id_cliente', clienteId)
+            .maybeSingle(),
+        supabase.from('clientes')
+            .select('status')
+            .eq('id', clienteId)
             .maybeSingle()
     ]);
 
@@ -3012,7 +3016,9 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
         histRes.error ||
         alteracoesRes.error ||
         perfilRes.error ||
+        clienteStatusRes.error ||
         formRes.error;
+
 
     if (erro) throw erro;
 
@@ -3064,7 +3070,31 @@ async function avaliarElegibilidadeDs160(clienteId, etapa, etapaAtual) {
         dadosAgenda.dados_entrevista
     );
 
-    if (!formRes.data || formRes.data.status !== 'enviado') {
+    const statusQueComprovamEnvio = new Set([
+        'formulario_enviado',
+        'analise_correcoes',
+        'abertura_processo',
+        'boleto_emitido',
+        'boleto_pago',
+        'agendamento_realizado',
+        'agendado_casv',
+        'agendado_entrevista',
+        'treinamento_agendado',
+        'treinamento_realizado',
+        'entrevista_realizada',
+        'visto_aprovado',
+        'visto_recusado',
+        'passaporte_retornado'
+    ]);
+
+    const formularioRecebido =
+        formRes.data?.status === 'enviado' ||
+        (
+            formRes.data?.status === 'rascunho' &&
+            statusQueComprovamEnvio.has(clienteStatusRes.data?.status)
+        );
+
+    if (!formularioRecebido) {
         return resultadoElegibilidadeDs160(
             'encaminhar_equipe',
             'Não foi possível confirmar um DS-160 enviado. Fale com a equipe.'
@@ -3895,6 +3925,17 @@ app.post('/api/portal/solicitar-alteracao-campo', async (req, res) => {
         let { data: etapa, error: etapaError } = await supabase.from('etapas_processo').select('*')
             .eq('id_cliente', acesso.id_cliente).order('updated_at', { ascending: false }).order('created_at', { ascending: false }).limit(1).maybeSingle();
         if (etapaError) throw etapaError;
+        if (!etapa) {
+            const fallbackClienteId = await supabase.from('etapas_processo').select('*')
+                .eq('cliente_id', acesso.id_cliente)
+                .order('updated_at', { ascending: false })
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle();
+
+            if (fallbackClienteId.error) throw fallbackClienteId.error;
+            etapa = fallbackClienteId.data;
+        }
         if (!etapa && acesso.telefone) {
             const fallback = await supabase.from('etapas_processo').select('*').eq('cliente_telefone', acesso.telefone)
                 .order('updated_at', { ascending: false }).order('created_at', { ascending: false }).limit(1).maybeSingle();
@@ -4814,7 +4855,7 @@ const ocupacao = String(formData['radio-occupation'] || '').trim();
                     .from('form_ds160')
                     .update({
                         dados_formulario: formData,
-                        status: 'rascunho',
+                        status: 'enviado',
                         updated_at: new Date().toISOString()
                     })
                     .eq('id', formExistente.id)
@@ -4828,7 +4869,7 @@ const ocupacao = String(formData['radio-occupation'] || '').trim();
                         cliente_id: clienteData.id,
                         id_cliente: clienteData.id,
                         dados_formulario: formData,
-                        status: 'rascunho',
+                        status: 'enviado',
                         created_at: new Date().toISOString(),
                         updated_at: new Date().toISOString()
                     })
@@ -6053,7 +6094,8 @@ app.post('/api/admin/clientes/:id/confirmar-falta-casv', auth.verificarAdmin, as
         if (clienteError) throw clienteError;
         if (!cliente) return res.status(404).json({ success: false, message: 'Cliente não encontrado.' });
 
-        const { data: etapa, error: etapaError } = await supabase
+        let etapa = null;
+        const etapaPorIdCliente = await supabase
             .from('etapas_processo')
             .select('data_agendado_casv, dados_casv, updated_at, created_at')
             .eq('id_cliente', clienteId)
@@ -6061,7 +6103,23 @@ app.post('/api/admin/clientes/:id/confirmar-falta-casv', auth.verificarAdmin, as
             .order('created_at', { ascending: false })
             .limit(1)
             .maybeSingle();
-        if (etapaError) throw etapaError;
+
+        if (etapaPorIdCliente.error) throw etapaPorIdCliente.error;
+        etapa = etapaPorIdCliente.data;
+
+        if (!etapa) {
+            const etapaPorClienteId = await supabase
+                .from('etapas_processo')
+                .select('data_agendado_casv, dados_casv, updated_at, created_at')
+                .eq('cliente_id', clienteId)
+                .order('updated_at', { ascending: false })
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle();
+
+            if (etapaPorClienteId.error) throw etapaPorClienteId.error;
+            etapa = etapaPorClienteId.data;
+        }
         if (!etapa?.data_agendado_casv && !etapa?.dados_casv) {
             return res.status(409).json({ success: false, message: 'Não há agendamento CASV cadastrado para este cliente.' });
         }
