@@ -646,7 +646,17 @@ async function confirmarAtualizacaoPassaporte(formPassaporteId, botao) {
             throw new Error(result.message || 'Não foi possível atualizar o passaporte.');
         }
 
-        showAlert('✅ Etapa do passaporte atualizada.', 'success');
+        const retornoWhatsApp = {
+            enviado: 'WhatsApp enviado.',
+            simulado: 'envio de WhatsApp simulado neste ambiente.',
+            falhou_ou_bloqueado: 'WhatsApp não enviado (falha ou bloqueio).',
+            sem_telefone: 'não há telefone cadastrado.',
+            sem_mudanca: 'o status não mudou; nenhuma nova mensagem foi enviada.'
+        };
+        showAlert(
+            `✅ Etapa salva. ${retornoWhatsApp[result.whatsapp] || 'resultado do WhatsApp indisponível.'}`,
+            'success'
+        );
         fecharModal();
         await loadClientes();
     } catch (error) {
