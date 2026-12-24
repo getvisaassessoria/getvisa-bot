@@ -5215,7 +5215,7 @@ app.post('/api/submit-passaporte', async (req, res) => {
                 });
 
                 escreverSecao('2. Dados Pessoais', {
-                    'Data de Nascimento': dados.data_nascimento,
+                    'Data de Nascimento': formatarDataBR(dados.data_nascimento),
                     'Sexo': dados.sexo,
                     'Raça/Cor': dados.raca_cor,
                     'Estado Civil': dados.estado_civil,
@@ -5240,8 +5240,8 @@ app.post('/api/submit-passaporte', async (req, res) => {
                     'Possui Passaporte Anterior': dados.possui_passaporte_anterior,
                     'Situação': dados.passaporte_situacao,
                     'Número': dados.passaporte_anterior_numero,
-                    'Emissão': dados.passaporte_anterior_emissao,
-                    'Validade': dados.passaporte_anterior_validade
+                    'Emissão': formatarDataBR(dados.passaporte_anterior_emissao),
+                    'Validade': formatarDataBR(dados.passaporte_anterior_validade)
                 });
 
                 if (dados.sexo === 'Masculino') {
