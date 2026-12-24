@@ -6273,10 +6273,90 @@ app.post('/api/admin/clientes/:id/ds160-controle/atualizacao-numero-usada', auth
     }
 });
 
+app.post('/api/admin/atualizar-status-passaporte', auth.verificarApiKey, async (req, res) => {
+    try {
+        const { form_passaporte_id, status, observacao } = req.body || {};
+        const statusPermitidos = new Set([
+            'novo',
+            'em_analise',
+            'pendencia',
+            'processo_aberto_pf',
+            'aguardando_pagamento_taxa_pf',
+            'taxa_pf_paga',
+            'aguardando_agendamento_pf',
+            'agendado_pf',
+            'aguardando_pagamento_assessoria',
+            'assessoria_paga',
+            'aguardando_emissao',
+            'concluido'
+        ]);
+
+        if (!form_passaporte_id || !status) {
+            return res.status(400).json({
+                success: false,
+                message: 'ID da solicitação e status são obrigatórios.'
+            });
+        }
+
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(form_passaporte_id)) {
+            return res.status(400).json({ success: false, message: 'ID da solicitação inválido.' });
+        }
+
+        if (!statusPermitidos.has(status)) {
+            return res.status(400).json({ success: false, message: 'Status de passaporte inválido.' });
+        }
+
+        if (observacao !== undefined && observacao !== null &&
+            (typeof observacao !== 'string' || observacao.length > 200)) {
+            return res.status(400).json({ success: false, message: 'Observação inválida (máximo de 200 caracteres).' });
+        }
+
+        const atualizacao = {
+            status,
+            updated_at: new Date().toISOString()
+        };
+
+        if (typeof observacao === 'string' && observacao.trim()) {
+            atualizacao.observacoes = observacao.trim();
+        }
+
+        const { data, error } = await supabase
+            .from('form_passaporte')
+            .update(atualizacao)
+            .eq('id', form_passaporte_id)
+            .select('id, status, observacoes, updated_at')
+            .maybeSingle();
+
+        if (error) {
+            console.error('Erro ao atualizar status da solicitação de passaporte:', error);
+            return res.status(500).json({ success: false, message: 'Não foi possível atualizar a solicitação.' });
+        }
+
+        if (!data) {
+            return res.status(404).json({ success: false, message: 'Solicitação de passaporte não encontrada.' });
+        }
+
+        return res.json({ success: true, pedido: data });
+    } catch (error) {
+        console.error('Erro inesperado ao atualizar solicitação de passaporte:', error);
+        return res.status(500).json({ success: false, message: 'Erro interno ao atualizar a solicitação.' });
+    }
+});
+
 app.get('/api/dashboard-data', auth.verificarApiKey, async (req, res) => {
     try {
         const { data: clientes, error: clientesError } = await supabase.from('clientes').select('*').order('created_at', { ascending: false });
         if (clientesError) return res.status(500).json({ error: clientesError.message });
+        const { data: pedidosPassaporte, error: passaporteError } = await supabase
+            .from('form_passaporte')
+            .select('id, cliente_id, nome, telefone, email, cidade, status, observacoes, created_at, updated_at')
+            .order('created_at', { ascending: false });
+        if (passaporteError) return res.status(500).json({ error: passaporteError.message });
+
+        const { data: formulariosDs160, error: ds160Error } = await supabase
+            .from('form_ds160')
+            .select('id, cliente_id, status');
+        if (ds160Error) return res.status(500).json({ error: ds160Error.message });
                 const { data: etapas, error: etapasError } = await supabase
             .from('etapas_processo')
             .select('cliente_id, cliente_telefone, etapa_atual, data_atualizacao, dados_casv, dados_entrevista');
@@ -6323,7 +6403,14 @@ app.get('/api/dashboard-data', auth.verificarApiKey, async (req, res) => {
         const hoje = new Date().toISOString().split('T')[0];
         const novosHoje = clientes.filter(c => c.created_at?.startsWith(hoje)).length;
         const onboardingCompletos = clientes.filter(c => c.onboarding_completo === true).length;
-        res.json({ totalClientes: clientes.length, novosHoje, onboardingCompletos, clientes: clientesComEtapas });
+        res.json({
+            totalClientes: clientes.length,
+            novosHoje,
+            onboardingCompletos,
+            clientes: clientesComEtapas,
+            pedidosPassaporte: pedidosPassaporte || [],
+            formulariosDs160: formulariosDs160 || []
+        });
     } catch (error) { res.status(500).json({ error: error.message }); }
 });
 

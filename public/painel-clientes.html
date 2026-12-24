@@ -32,6 +32,7 @@
         .status-badge.processos_aberto { background: #e8f5e9; color: #2e7d32; }
         .status-badge.visto_aprovado { background: #e8f5e9; color: #1b5e20; }
         .status-badge.visto_recusado { background: #ffebee; color: #c62828; }
+        .status-badge.passaporte { background: #e0f2f1; color: #00695c; }
         
         .btn-atualizar { background: #003366; color: white; border: none; padding: 6px 14px; border-radius: 4px; cursor: pointer; font-size: 12px; transition: 0.3s; }
         .btn-atualizar:hover { background: #004488; }
@@ -141,7 +142,34 @@ async function loadClientes() {
             const formEnviados = result.clientes ? result.clientes.filter(c => c.status === 'formulario_enviado').length : 0;
             document.getElementById('formularioEnviado').textContent = formEnviados;
 
-            todosClientes = result.clientes || [];
+            const clientesOriginais = result.clientes || [];
+            const pedidosPassaporte = result.pedidosPassaporte || [];
+            const idsComPassaporte = new Set(pedidosPassaporte.map(p => p.cliente_id).filter(Boolean));
+            const idsComDs160 = new Set((result.formulariosDs160 || []).map(f => f.cliente_id).filter(Boolean));
+
+            const linhasClientes = clientesOriginais
+                .filter(c => !idsComPassaporte.has(c.id) || idsComDs160.has(c.id))
+                .map(c => ({
+                    ...c,
+                    tipo_processo: 'cliente',
+                    tem_ds160: idsComDs160.has(c.id)
+                }));
+
+            const linhasPassaporte = pedidosPassaporte.map(pedido => {
+                const cliente = clientesOriginais.find(c => c.id === pedido.cliente_id);
+                return {
+                    ...pedido,
+                    id: pedido.id,
+                    nome: pedido.nome || cliente?.nome || 'Cliente',
+                    telefone: pedido.telefone || cliente?.telefone || '',
+                    email: pedido.email || cliente?.email || '',
+                    tipo_processo: 'passaporte',
+                    form_passaporte_id: pedido.id,
+                    consulado: 'Passaporte'
+                };
+            });
+
+            todosClientes = [...linhasClientes, ...linhasPassaporte];
             aplicarFiltros(); // Aplica os filtros iniciais (que estarão vazios)
         } else {
             showAlert('Erro ao carregar clientes', 'error');
@@ -191,101 +219,153 @@ function renderClientes(clientes) {
         return;
     }
 
+    const statusDs160 = {
+        lead: { class: 'lead', label: '📋 Lead' },
+        formulario_solicitado: { class: 'formulario_enviado', label: '📋 Formulário Solicitado' },
+        formulario_enviado: { class: 'formulario_enviado', label: '📋 Formulário Enviado' },
+        em_analise: { class: 'em_analise', label: '🔍 Em Análise' },
+        analise_correcoes: { class: 'em_analise', label: '📝 Análise e Correções' },
+        processo_aberto: { class: 'processos_aberto', label: '📌 Processo Aberto' },
+        boleto_emitido: { class: 'processos_aberto', label: '💰 Boleto Emitido' },
+        boleto_pago: { class: 'processos_aberto', label: '✅ Boleto Pago' },
+        agendado_casv: { class: 'em_analise', label: '📅 CASV Agendado' },
+        agendado_entrevista: { class: 'em_analise', label: '🎤 Entrevista Agendada' },
+        treinamento_agendado: { class: 'em_analise', label: '🎯 Treinamento Agendado' },
+        treinamento_realizado: { class: 'em_analise', label: '✅ Treinamento Realizado' },
+        entrevista_realizada: { class: 'em_analise', label: '🎤 Entrevista Realizada' },
+        visto_aprovado: { class: 'visto_aprovado', label: '🎉 Visto Aprovado' },
+        visto_recusado: { class: 'visto_recusado', label: '😔 Visto Recusado' },
+        passaporte_retornado: { class: 'visto_aprovado', label: '📦 Passaporte Retornado' }
+    };
+
+    const statusPassaporte = {
+        novo: { class: 'passaporte', label: '🛂 Recebido' },
+        em_analise: { class: 'passaporte', label: '🔍 Em análise' },
+        pendencia: { class: 'passaporte', label: '⚠️ Pendência' },
+        processo_aberto_pf: { class: 'passaporte', label: '📂 Processo aberto na PF' },
+        aguardando_pagamento_taxa_pf: { class: 'passaporte', label: '💳 Aguardando taxa da PF' },
+        taxa_pf_paga: { class: 'passaporte', label: '✅ Taxa da PF paga' },
+        aguardando_agendamento_pf: { class: 'passaporte', label: '📅 Aguardando agendamento na PF' },
+        agendado_pf: { class: 'passaporte', label: '🗓️ Agendado na PF' },
+        aguardando_pagamento_assessoria: { class: 'passaporte', label: '💳 Aguardando pagamento da assessoria' },
+        assessoria_paga: { class: 'passaporte', label: '✅ Assessoria paga' },
+        aguardando_emissao: { class: 'passaporte', label: '🪪 Aguardando emissão' },
+        concluido: { class: 'passaporte', label: '🎉 Concluído' }
+    };
+
     clientes.forEach(cliente => {
+        const ehPassaporte = cliente.tipo_processo === 'passaporte';
         const tr = document.createElement('tr');
-        
-        const statusMap = {
-            'lead': { class: 'lead', label: '📋 Lead' },
-            'formulario_solicitado': { class: 'formulario_enviado', label: '📋 Formulário Solicitado' },
-            'formulario_enviado': { class: 'formulario_enviado', label: '📋 Formulário Enviado' },
-            'em_analise': { class: 'em_analise', label: '🔍 Em Análise' },
-            'analise_correcoes': { class: 'em_analise', label: '📝 Análise e Correções' },
-            'processo_aberto': { class: 'processos_aberto', label: '📌 Processo Aberto' },
-            'boleto_emitido': { class: 'processos_aberto', label: '💰 Boleto Emitido' },
-            'boleto_pago': { class: 'processos_aberto', label: '✅ Boleto Pago' },
-            'agendado_casv': { class: 'em_analise', label: '📅 CASV Agendado' },
-            'agendado_entrevista': { class: 'em_analise', label: '🎤 Entrevista Agendada' },
-            'treinamento_agendado': { class: 'em_analise', label: '🎯 Treinamento Agendado' },
-            'treinamento_realizado': { class: 'em_analise', label: '✅ Treinamento Realizado' },
-            'entrevista_realizada': { class: 'em_analise', label: '🎤 Entrevista Realizada' },
-            'visto_aprovado': { class: 'visto_aprovado', label: '🎉 Visto Aprovado' },
-            'visto_recusado': { class: 'visto_recusado', label: '😔 Visto Recusado' },
-            'passaporte_retornado': { class: 'visto_aprovado', label: '📦 Passaporte Retornado' }
-        };
-        
-        const statusInfo = statusMap[cliente.status] || { class: '', label: cliente.status || 'Novo' };
+        const statusInfo = ehPassaporte
+            ? (statusPassaporte[cliente.status] || { class: 'passaporte', label: cliente.status || 'Recebido' })
+            : (statusDs160[cliente.status] || { class: '', label: cliente.status || 'Novo' });
 
-        let dataParaExibir = '';
+        const nomeCell = document.createElement('td');
+        const nomeStrong = document.createElement('strong');
+        nomeStrong.textContent = cliente.nome || 'Cliente';
+        nomeCell.appendChild(nomeStrong);
+
+        if (!ehPassaporte && cliente.silenciar_bot) {
+            const silenciado = document.createElement('span');
+            silenciado.textContent = '🔇 Silenciado';
+            silenciado.title = 'Bot Silenciado';
+            silenciado.style.cssText = 'font-size:11px;color:#c62828;margin-left:5px;background:#ffebee;padding:2px 6px;border-radius:4px;';
+            nomeCell.appendChild(silenciado);
+        }
+
+        const telefoneCell = document.createElement('td');
+        telefoneCell.textContent = cliente.telefone || '-';
+
+        const emailCell = document.createElement('td');
+        emailCell.textContent = cliente.email || '-';
+
+        const servicoCell = document.createElement('td');
+        servicoCell.textContent = ehPassaporte ? 'Passaporte' : (cliente.consulado || '-');
+
+        const statusCell = document.createElement('td');
+        const badge = document.createElement('span');
+        badge.className = `status-badge ${statusInfo.class}`;
+        badge.textContent = statusInfo.label;
+        statusCell.appendChild(badge);
+
+        let dataTexto = '-';
         let labelData = 'Cadastro';
-        const casv = cliente.dados_casv;
-        const entrevista = cliente.dados_entrevista;
-
-        if (casv?.data && entrevista?.data) {
-            dataParaExibir = `<div style="font-size:11px;line-height:1.3;">📅 <strong>CASV:</strong> ${casv.data}<br>🎤 <strong>Entrevista:</strong> ${entrevista.data}</div>`;
+        if (!ehPassaporte && cliente.dados_casv?.data && cliente.dados_entrevista?.data) {
+            dataTexto = `📅 CASV: ${cliente.dados_casv.data}\n🎤 Entrevista: ${cliente.dados_entrevista.data}`;
             labelData = 'Agendamentos';
-        } else if (casv?.data) {
-            dataParaExibir = `📅 ${casv.data}`;
+        } else if (!ehPassaporte && cliente.dados_casv?.data) {
+            dataTexto = `📅 ${cliente.dados_casv.data}`;
             labelData = 'CASV';
-        } else if (entrevista?.data) {
-            dataParaExibir = `🎤 ${entrevista.data}`;
+        } else if (!ehPassaporte && cliente.dados_entrevista?.data) {
+            dataTexto = `🎤 ${cliente.dados_entrevista.data}`;
             labelData = 'Entrevista';
         } else {
             const dataBase = cliente.created_at || cliente.data_contato || cliente.criado_em;
-            dataParaExibir = dataBase ? new Date(dataBase).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : '-';
-            labelData = 'Cadastro';
+            dataTexto = dataBase
+                ? new Date(dataBase).toLocaleDateString('pt-BR', { timeZone: 'UTC' })
+                : '-';
         }
 
-        tr.innerHTML = `
-            <td>
-                <strong>${cliente.nome || 'Cliente'}</strong> 
-                ${cliente.silenciar_bot ? '<span style="font-size:11px; color:#c62828; margin-left:5px; background:#ffebee; padding:2px 6px; border-radius:4px;" title="Bot Silenciado">🔇 Silenciado</span>' : ''}
-            </td>
-            <td>${cliente.telefone || '-'}</td>
-            <td>${cliente.email || '-'}</td>
-            <td>${cliente.consulado || '-'}</td>
-            <td><span class="status-badge ${statusInfo.class}">${statusInfo.label}</span></td>
-            <td title="${labelData}">${dataParaExibir}</td>
-            <td>
-                <button class="btn-atualizar" onclick="abrirModal('${cliente.telefone}', '${cliente.nome}')">
-                    🔄 Atualizar
-                </button>
-            </td>
-        `;
-        const acoes = tr.lastElementChild;
-        const botaoLink = document.createElement('button');
-        botaoLink.type = 'button';
-        botaoLink.className = 'btn-link-treinamento';
-        botaoLink.textContent = '🔗 Link de treinamento';
-        botaoLink.addEventListener('click', () => gerarLinkTreinamento(cliente.id, botaoLink));
-        acoes.appendChild(botaoLink);
+        const dataCell = document.createElement('td');
+        dataCell.title = labelData;
+        dataCell.textContent = dataTexto;
+        dataCell.style.whiteSpace = 'pre-line';
 
-        if (cliente.falta_casv_confirmada) {
-            const statusFalta = document.createElement('div');
-            statusFalta.className = 'falta-casv-status';
-            const confirmadoEm = cliente.falta_casv_confirmado_em
-                ? new Date(cliente.falta_casv_confirmado_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
-                : 'registrada';
-            statusFalta.textContent = `✅ Falta ao CASV confirmada em ${confirmadoEm}`;
-            acoes.appendChild(statusFalta);
-        } else if (cliente.dados_casv?.data && (cliente.dados_casv?.hora || cliente.dados_casv?.horario)) {
-            const botaoFalta = document.createElement('button');
-            botaoFalta.type = 'button';
-            botaoFalta.className = 'btn-falta-casv';
-            botaoFalta.textContent = '⚠️ Registrar falta CASV';
-            botaoFalta.addEventListener('click', () => confirmarFaltaCasv(
-                cliente.id,
-                cliente.dados_casv.data,
-                cliente.dados_casv.hora || cliente.dados_casv.horario,
-                botaoFalta
-            ));
-            acoes.appendChild(botaoFalta);
+        const acoesCell = document.createElement('td');
+        const botaoAtualizar = document.createElement('button');
+        botaoAtualizar.type = 'button';
+        botaoAtualizar.className = 'btn-atualizar';
+        botaoAtualizar.textContent = ehPassaporte ? '🛂 Atualizar etapa' : '🔄 Atualizar';
+        botaoAtualizar.addEventListener('click', () => {
+            if (ehPassaporte) {
+                abrirModalPassaporte(cliente.form_passaporte_id, cliente.nome, cliente.status);
+            } else {
+                abrirModal(cliente.telefone, cliente.nome);
+            }
+        });
+        acoesCell.appendChild(botaoAtualizar);
+
+        if (!ehPassaporte) {
+            const botaoLink = document.createElement('button');
+            botaoLink.type = 'button';
+            botaoLink.className = 'btn-link-treinamento';
+            botaoLink.textContent = '🔗 Link de treinamento';
+            botaoLink.addEventListener('click', () => gerarLinkTreinamento(cliente.id, botaoLink));
+            acoesCell.appendChild(botaoLink);
+
+            if (cliente.falta_casv_confirmada) {
+                const statusFalta = document.createElement('div');
+                statusFalta.className = 'falta-casv-status';
+                const confirmadoEm = cliente.falta_casv_confirmado_em
+                    ? new Date(cliente.falta_casv_confirmado_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+                    : 'registrada';
+                statusFalta.textContent = `✅ Falta ao CASV confirmada em ${confirmadoEm}`;
+                acoesCell.appendChild(statusFalta);
+            } else if (cliente.dados_casv?.data && (cliente.dados_casv?.hora || cliente.dados_casv?.horario)) {
+                const botaoFalta = document.createElement('button');
+                botaoFalta.type = 'button';
+                botaoFalta.className = 'btn-falta-casv';
+                botaoFalta.textContent = '⚠️ Registrar falta CASV';
+                botaoFalta.addEventListener('click', () => confirmarFaltaCasv(
+                    cliente.id,
+                    cliente.dados_casv.data,
+                    cliente.dados_casv.hora || cliente.dados_casv.horario,
+                    botaoFalta
+                ));
+                acoesCell.appendChild(botaoFalta);
+            }
+
+            if (cliente.tem_ds160) {
+                const botaoDs160 = document.createElement('button');
+                botaoDs160.type = 'button';
+                botaoDs160.className = 'btn-link-treinamento';
+                botaoDs160.textContent = '🧾 Controle DS-160';
+                botaoDs160.addEventListener('click', () => controlarHistoricoDs160(cliente.id));
+                acoesCell.appendChild(botaoDs160);
+            }
         }
-        const botaoDs160 = document.createElement('button');
-        botaoDs160.type = 'button';
-        botaoDs160.className = 'btn-link-treinamento';
-        botaoDs160.textContent = '🧾 Controle DS-160';
-        botaoDs160.addEventListener('click', () => controlarHistoricoDs160(cliente.id));
-        acoes.appendChild(botaoDs160);
+
+        tr.append(nomeCell, telefoneCell, emailCell, servicoCell, statusCell, dataCell, acoesCell);
         body.appendChild(tr);
     });
 }
@@ -473,6 +553,106 @@ async function confirmarFaltaCasv(clienteId, dataCasv, horaCasv, botao) {
     } finally {
         botao.disabled = false;
         botao.textContent = textoOriginal;
+    }
+}
+
+function abrirModalPassaporte(formPassaporteId, nome, statusAtual) {
+    const statusOptions = [
+        { value: 'novo', label: 'Recebido' },
+        { value: 'em_analise', label: 'Em análise' },
+        { value: 'pendencia', label: 'Pendência' },
+        { value: 'processo_aberto_pf', label: 'Abertura do processo na PF' },
+        { value: 'aguardando_pagamento_taxa_pf', label: 'Aguardando pagamento da taxa da PF' },
+        { value: 'taxa_pf_paga', label: 'Taxa da PF paga' },
+        { value: 'aguardando_agendamento_pf', label: 'Aguardando agendamento na PF' },
+        { value: 'agendado_pf', label: 'Agendado na PF' },
+        { value: 'aguardando_pagamento_assessoria', label: 'Aguardando pagamento da assessoria' },
+        { value: 'assessoria_paga', label: 'Assessoria paga' },
+        { value: 'aguardando_emissao', label: 'Aguardando emissão' },
+        { value: 'concluido', label: 'Concluído' }
+    ];
+
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay';
+    modal.id = 'modalAtualizacao';
+
+    const caixa = document.createElement('div');
+    caixa.className = 'modal-box';
+
+    const titulo = document.createElement('h3');
+    titulo.textContent = `🛂 Atualizar etapa do passaporte — ${nome || 'Cliente'}`;
+
+    const instrucao = document.createElement('p');
+    instrucao.textContent = 'Selecione a etapa atual da solicitação.';
+    instrucao.style.cssText = 'color:#666;font-size:14px;margin-bottom:10px;';
+
+    const select = document.createElement('select');
+    select.id = 'statusPassaporteSelect';
+    statusOptions.forEach(item => {
+        const option = document.createElement('option');
+        option.value = item.value;
+        option.textContent = item.label;
+        option.selected = item.value === statusAtual;
+        select.appendChild(option);
+    });
+
+    const observacao = document.createElement('input');
+    observacao.id = 'observacaoPassaporteInput';
+    observacao.type = 'text';
+    observacao.maxLength = 200;
+    observacao.placeholder = 'Observação (opcional)';
+
+    const acoes = document.createElement('div');
+    acoes.className = 'modal-actions';
+
+    const confirmar = document.createElement('button');
+    confirmar.className = 'btn-confirmar';
+    confirmar.type = 'button';
+    confirmar.textContent = '✅ Confirmar';
+    confirmar.addEventListener('click', () => confirmarAtualizacaoPassaporte(formPassaporteId, confirmar));
+
+    const cancelar = document.createElement('button');
+    cancelar.className = 'btn-cancelar';
+    cancelar.type = 'button';
+    cancelar.textContent = '❌ Cancelar';
+    cancelar.addEventListener('click', fecharModal);
+
+    acoes.append(confirmar, cancelar);
+    caixa.append(titulo, instrucao, select, observacao, acoes);
+    modal.appendChild(caixa);
+    document.body.appendChild(modal);
+}
+
+async function confirmarAtualizacaoPassaporte(formPassaporteId, botao) {
+    const status = document.getElementById('statusPassaporteSelect').value;
+    const observacao = document.getElementById('observacaoPassaporteInput').value;
+
+    botao.disabled = true;
+    botao.textContent = '⏳ Salvando...';
+
+    try {
+        const response = await fetch('/api/admin/atualizar-status-passaporte', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                form_passaporte_id: formPassaporteId,
+                status,
+                observacao: observacao || null
+            })
+        });
+
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            throw new Error(result.message || 'Não foi possível atualizar o passaporte.');
+        }
+
+        showAlert('✅ Etapa do passaporte atualizada.', 'success');
+        fecharModal();
+        await loadClientes();
+    } catch (error) {
+        showAlert(`❌ ${error.message || 'Erro ao atualizar a solicitação.'}`, 'error');
+        botao.disabled = false;
+        botao.textContent = '✅ Confirmar';
     }
 }
 
