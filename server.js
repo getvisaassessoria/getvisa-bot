@@ -4985,7 +4985,26 @@ async function notificarCpfDivergente(clienteExistente, cpf4Form) {
 // ============================================================
 app.post('/api/submit-passaporte', async (req, res) => {
     try {
-        const dados = req.body || {};
+        const dados = { ...(req.body || {}) };
+        const camposTextoMaiusculos = [
+            'full_name', 'nacionalidade', 'pais_nascimento', 'estado_nascimento',
+            'cidade_nascimento', 'nome_anterior', 'certidao_dados', 'nome_pai',
+            'nome_mae', 'doc_numero', 'doc_orgao_emissor',
+            'passaporte_anterior_numero', 'bo_numero', 'bo_delegacia',
+            'militar_numero', 'militar_orgao', 'profissao', 'endereco_rua',
+            'endereco_numero', 'endereco_complemento', 'endereco_bairro', 'text-74'
+        ];
+
+        for (const campo of camposTextoMaiusculos) {
+            if (typeof dados[campo] === 'string') {
+                dados[campo] = dados[campo].trim().toLocaleUpperCase('pt-BR');
+            }
+        }
+
+        if (typeof dados['email-1'] === 'string') {
+            dados['email-1'] = dados['email-1'].trim().toLowerCase();
+        }
+
         const modo = dados.modo === 'familiar' ? 'familiar' : 'unico';
 
         // 1. Validação mínima
@@ -5215,7 +5234,7 @@ app.post('/api/submit-passaporte', async (req, res) => {
                 });
 
                 escreverSecao('2. Dados Pessoais', {
-                    'Data de Nascimento': dados.data_nascimento,
+                    'Data de Nascimento': formatarDataBR(dados.data_nascimento),
                     'Sexo': dados.sexo,
                     'Raça/Cor': dados.raca_cor,
                     'Estado Civil': dados.estado_civil,
@@ -5240,8 +5259,8 @@ app.post('/api/submit-passaporte', async (req, res) => {
                     'Possui Passaporte Anterior': dados.possui_passaporte_anterior,
                     'Situação': dados.passaporte_situacao,
                     'Número': dados.passaporte_anterior_numero,
-                    'Emissão': dados.passaporte_anterior_emissao,
-                    'Validade': dados.passaporte_anterior_validade
+                    'Emissão': formatarDataBR(dados.passaporte_anterior_emissao),
+                    'Validade': formatarDataBR(dados.passaporte_anterior_validade)
                 });
 
                 if (dados.sexo === 'Masculino') {
@@ -6276,20 +6295,21 @@ app.post('/api/admin/clientes/:id/ds160-controle/atualizacao-numero-usada', auth
 app.post('/api/admin/atualizar-status-passaporte', auth.verificarApiKey, async (req, res) => {
     try {
         const { form_passaporte_id, status, observacao } = req.body || {};
-        const statusPermitidos = new Set([
-            'novo',
-            'em_analise',
-            'pendencia',
-            'processo_aberto_pf',
-            'aguardando_pagamento_taxa_pf',
-            'taxa_pf_paga',
-            'aguardando_agendamento_pf',
-            'agendado_pf',
-            'aguardando_pagamento_assessoria',
-            'assessoria_paga',
-            'aguardando_emissao',
-            'concluido'
-        ]);
+        const statusLabels = {
+            novo: 'Recebido',
+            em_analise: 'Em análise',
+            pendencia: 'Pendência',
+            processo_aberto_pf: 'Abertura do processo na Polícia Federal',
+            aguardando_pagamento_taxa_pf: 'Aguardando pagamento da taxa da Polícia Federal',
+            taxa_pf_paga: 'Taxa da Polícia Federal paga',
+            aguardando_agendamento_pf: 'Aguardando agendamento na Polícia Federal',
+            agendado_pf: 'Agendado na Polícia Federal',
+            aguardando_pagamento_assessoria: 'Aguardando pagamento da assessoria',
+            assessoria_paga: 'Assessoria paga',
+            aguardando_emissao: 'Aguardando emissão',
+            concluido: 'Concluído'
+        };
+        const statusPermitidos = new Set(Object.keys(statusLabels));
 
         if (!form_passaporte_id || !status) {
             return res.status(400).json({
@@ -6309,6 +6329,20 @@ app.post('/api/admin/atualizar-status-passaporte', auth.verificarApiKey, async (
         if (observacao !== undefined && observacao !== null &&
             (typeof observacao !== 'string' || observacao.length > 200)) {
             return res.status(400).json({ success: false, message: 'Observação inválida (máximo de 200 caracteres).' });
+        }
+
+        const { data: existente, error: buscaError } = await supabase
+            .from('form_passaporte')
+            .select('id, status, nome, telefone')
+            .eq('id', form_passaporte_id)
+            .maybeSingle();
+
+        if (buscaError) {
+            console.error('Erro ao buscar solicitação de passaporte:', buscaError);
+            return res.status(500).json({ success: false, message: 'Não foi possível localizar a solicitação.' });
+        }
+        if (!existente) {
+            return res.status(404).json({ success: false, message: 'Solicitação de passaporte não encontrada.' });
         }
 
         const atualizacao = {
@@ -6331,18 +6365,31 @@ app.post('/api/admin/atualizar-status-passaporte', auth.verificarApiKey, async (
             console.error('Erro ao atualizar status da solicitação de passaporte:', error);
             return res.status(500).json({ success: false, message: 'Não foi possível atualizar a solicitação.' });
         }
-
         if (!data) {
             return res.status(404).json({ success: false, message: 'Solicitação de passaporte não encontrada.' });
         }
 
-        return res.json({ success: true, pedido: data });
+        let whatsapp = 'sem_mudanca';
+        if (data.status !== existente.status) {
+            if (!existente.telefone) {
+                whatsapp = 'sem_telefone';
+            } else {
+                const primeiroNome = existente.nome?.trim().split(/\s+/)[0] || 'Cliente';
+                const mensagem = `📢 Olá ${primeiroNome}! O andamento da sua solicitação de passaporte foi atualizado.\n\n📌 Nova etapa: ${statusLabels[data.status]}`;
+
+                const enviado = await enviarWhatsApp(existente.telefone, mensagem, true);
+                whatsapp = process.env.DISABLE_WHATSAPP === 'true'
+                    ? 'simulado'
+                    : enviado ? 'enviado' : 'falhou_ou_bloqueado';
+            }
+        }
+
+        return res.json({ success: true, pedido: data, whatsapp });
     } catch (error) {
         console.error('Erro inesperado ao atualizar solicitação de passaporte:', error);
         return res.status(500).json({ success: false, message: 'Erro interno ao atualizar a solicitação.' });
     }
 });
-
 app.get('/api/dashboard-data', auth.verificarApiKey, async (req, res) => {
     try {
         const { data: clientes, error: clientesError } = await supabase.from('clientes').select('*').order('created_at', { ascending: false });

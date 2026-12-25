@@ -508,6 +508,12 @@ function aplicarMascaras() {
   });
 }
 
+document.addEventListener('input', function(e) {
+  if (e.target.matches('input[type="text"], textarea')) {
+    e.target.value = e.target.value.toLocaleUpperCase('pt-BR');
+  }
+});
+
 // ============================================================
 // IDADE + MILITAR
 // ============================================================
