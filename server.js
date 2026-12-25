@@ -4985,7 +4985,26 @@ async function notificarCpfDivergente(clienteExistente, cpf4Form) {
 // ============================================================
 app.post('/api/submit-passaporte', async (req, res) => {
     try {
-        const dados = req.body || {};
+        const dados = { ...(req.body || {}) };
+        const camposTextoMaiusculos = [
+            'full_name', 'nacionalidade', 'pais_nascimento', 'estado_nascimento',
+            'cidade_nascimento', 'nome_anterior', 'certidao_dados', 'nome_pai',
+            'nome_mae', 'doc_numero', 'doc_orgao_emissor',
+            'passaporte_anterior_numero', 'bo_numero', 'bo_delegacia',
+            'militar_numero', 'militar_orgao', 'profissao', 'endereco_rua',
+            'endereco_numero', 'endereco_complemento', 'endereco_bairro', 'text-74'
+        ];
+
+        for (const campo of camposTextoMaiusculos) {
+            if (typeof dados[campo] === 'string') {
+                dados[campo] = dados[campo].trim().toLocaleUpperCase('pt-BR');
+            }
+        }
+
+        if (typeof dados['email-1'] === 'string') {
+            dados['email-1'] = dados['email-1'].trim().toLowerCase();
+        }
+
         const modo = dados.modo === 'familiar' ? 'familiar' : 'unico';
 
         // 1. Validação mínima
