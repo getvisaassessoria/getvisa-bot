@@ -490,7 +490,7 @@ async function enviarWhatsApp(telefone, mensagem, isNotificacao = false) {
         const clientToken = process.env.ZAPI_CLIENT_TOKEN;
         if (!instance || !token) {
             console.error('❌ Z-API não configurada.');
-            console.log('📨 Mensagem que seria enviada:', mensagem);
+            console.warn('📨 WhatsApp não enviado: integração sem configuração.');
             return false;
         }
 
@@ -5341,6 +5341,32 @@ app.post('/api/submit-passaporte', async (req, res) => {
         } catch (emailError) {
             console.error('❌ Erro ao gerar PDF ou enviar e-mails:', emailError);
         }
+
+        // 4. Enviar confirmação por WhatsApp, respeitando as preferências do cliente.
+        try {
+            const telefoneWhatsApp = telefoneReal(telefoneRealVal);
+            if (telefoneWhatsApp) {
+                const primeiroNomeWhatsApp = nome.trim().split(/\s+/)[0];
+                const mensagemWhatsApp =
+                    `✅ Olá ${primeiroNomeWhatsApp}! Recebemos sua solicitação de passaporte. ` +
+                    'Nossa equipe já está analisando os dados e, se houver alguma pendência, entraremos em contato.';
+
+                const enviadoWhatsApp = await enviarWhatsApp(
+                    telefoneWhatsApp,
+                    mensagemWhatsApp,
+                    true
+                );
+
+                console.log(enviadoWhatsApp
+                    ? '📱 Confirmação de passaporte enviada por WhatsApp.'
+                    : '⚠️ Confirmação de passaporte não enviada por WhatsApp.');
+            } else {
+                console.warn('⚠️ Confirmação de passaporte não enviada: telefone inválido.');
+            }
+        } catch (whatsError) {
+            console.error('❌ Erro ao enviar WhatsApp de confirmação de passaporte:', whatsError);
+        }
+
         // ============================================================
         // ============================================================
 
