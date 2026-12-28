@@ -683,7 +683,7 @@ async function confirmarAtualizacaoPassaporte(formPassaporteId, botao) {
 
 
 async function selecionarEEnviarGuiaPassaporte(formPassaporteId, nome, botao) {
-    if (!window.confirm(`Enviar uma guia PDF pelo WhatsApp para o pedido de ${nome || 'Cliente'}? Use somente um pedido e telefone de teste controlados.`)) {
+    if (!window.confirm(`Processar a guia PDF do pedido de ${nome || 'Cliente'}? Neste ambiente, ela pode ser apenas armazenada, sem envio pelo WhatsApp.`)) {
         return;
     }
 
@@ -722,10 +722,17 @@ async function selecionarEEnviarGuiaPassaporte(formPassaporteId, nome, botao) {
                 throw new Error((result.message || 'Não foi possível enviar a guia.') + codigo);
             }
 
-            showAlert(
-                `✅ Guia enviada. Confirmação do cliente: RECEBI ${result.codigo_confirmacao}`,
-                'success'
-            );
+            if (result.modo_teste) {
+                showAlert(
+                    '✅ Teste concluído: PDF armazenado e registrado. Nenhuma mensagem foi enviada.',
+                    'success'
+                );
+            } else {
+                showAlert(
+                    `✅ Guia enviada. Confirmação do cliente: RECEBI ${result.codigo_confirmacao}`,
+                    'success'
+                );
+            }
         } catch (error) {
             showAlert(`❌ ${error.message || 'Erro ao enviar a guia.'}`, 'error');
         } finally {

@@ -6489,7 +6489,8 @@ app.post(
             if (!cabecalhoPdf.includes('%PDF-')) {
                 return res.status(400).json({ success: false, message: 'O conteúdo enviado não parece ser um PDF válido.' });
             }
-            if (process.env.DISABLE_WHATSAPP === 'true') {
+            const modoArmazenamentoTeste = process.env.PASSPORT_GUIDE_STORAGE_ONLY === 'true';
+            if (process.env.DISABLE_WHATSAPP === 'true' && !modoArmazenamentoTeste) {
                 return res.status(409).json({ success: false, message: 'Envio real de WhatsApp está desativado neste ambiente.' });
             }
 
@@ -6505,7 +6506,9 @@ app.post(
                 return res.status(400).json({ success: false, message: 'O pedido não tem telefone cadastrado.' });
             }
 
-            const codigo = crypto.randomBytes(4).toString('hex').toUpperCase();
+            const codigo = modoArmazenamentoTeste
+                ? null
+                : crypto.randomBytes(4).toString('hex').toUpperCase();
             const nomeArquivo = `Guia_Taxa_PF_${formPassaporteId.slice(0, 8)}.pdf`;
             storagePath = `passaporte/${formPassaporteId}/boleto-${Date.now()}-${crypto.randomBytes(5).toString('hex')}.pdf`;
 
@@ -6536,6 +6539,14 @@ app.post(
             if (documentoError) {
                 await supabase.storage.from('passaporte-documentos').remove([storagePath]);
                 throw documentoError;
+            }
+
+            if (modoArmazenamentoTeste) {
+                return res.status(200).json({
+                    success: true,
+                    modo_teste: true,
+                    message: 'PDF armazenado e registrado. Nenhuma mensagem foi enviada.'
+                });
             }
 
             const pdfEnviado = await enviarPDFWhatsApp(
