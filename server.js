@@ -521,7 +521,7 @@ async function enviarWhatsApp(telefone, mensagem, isNotificacao = false) {
     }
 }
 
-async function enviarPDFWhatsApp(telefone, pdfBuffer, nomeCliente) {
+async function enviarPDFWhatsApp(telefone, pdfBuffer, nomeCliente, nomeArquivo) {
     try {
         const instance = process.env.ZAPI_INSTANCE;
         const token = process.env.ZAPI_TOKEN;
@@ -544,7 +544,7 @@ async function enviarPDFWhatsApp(telefone, pdfBuffer, nomeCliente) {
             body: JSON.stringify({
                 phone: telefoneFormatado,
                 document: base64PDF,
-                fileName: `DS160_${nomeCliente || 'cliente'}.pdf`,
+                fileName: nomeArquivo || `DS160_${nomeCliente || 'cliente'}.pdf`,
                 mimeType: 'application/pdf'
             })
         });
@@ -1815,6 +1815,60 @@ async function processarMensagem(phone, message) {
     const telefoneLimpo = limparTelefone(phone);
     if (!telefoneLimpo || telefoneLimpo.length < 10) {
         console.log(`⚠️ Telefone inválido: ${telefoneLimpo}`);
+        return;
+    }
+
+
+    const confirmacaoGuia = String(message || '').trim().match(/^RECEBI\s+([A-F0-9]{4})[- ]?([A-F0-9]{4})$/i);
+    if (confirmacaoGuia) {
+        try {
+            const codigo = `${confirmacaoGuia[1]}${confirmacaoGuia[2]}`.toUpperCase();
+            const { data: documento, error: documentoError } = await supabase
+                .from('form_passaporte_documentos')
+                .select('id, status, form_passaporte_id')
+                .eq('codigo_confirmacao', codigo)
+                .eq('tipo', 'boleto_pf')
+                .maybeSingle();
+
+            if (documentoError) throw documentoError;
+            if (!documento) return;
+
+            const { data: pedido, error: pedidoError } = await supabase
+                .from('form_passaporte')
+                .select('telefone, nome')
+                .eq('id', documento.form_passaporte_id)
+                .maybeSingle();
+
+            if (pedidoError) throw pedidoError;
+
+            const telefoneMensagem = telefoneReal(phone);
+            const telefonePedido = telefoneReal(pedido?.telefone);
+            if (!telefoneMensagem || !telefonePedido || telefoneMensagem !== telefonePedido) return;
+
+            if (documento.status === 'recebido') {
+                await enviarWhatsApp(phone, '✅ O recebimento desta guia já está confirmado. Isso não confirma o pagamento da taxa.');
+                return;
+            }
+            if (documento.status !== 'enviado') return;
+
+            const { data: atualizado, error: atualizacaoError } = await supabase
+                .from('form_passaporte_documentos')
+                .update({ status: 'recebido', recebido_em: new Date().toISOString() })
+                .eq('id', documento.id)
+                .eq('status', 'enviado')
+                .select('id')
+                .maybeSingle();
+
+            if (atualizacaoError) throw atualizacaoError;
+            if (atualizado) {
+                await enviarWhatsApp(
+                    phone,
+                    '✅ Recebimento da guia confirmado. Esta confirmação não significa que a taxa da Polícia Federal foi paga; a equipe ainda precisa conferir o pagamento.'
+                );
+            }
+        } catch (error) {
+            console.error('Erro ao registrar confirmação de guia de passaporte:', error);
+        }
         return;
     }
 
@@ -6416,6 +6470,121 @@ app.post('/api/admin/atualizar-status-passaporte', auth.verificarApiKey, async (
         return res.status(500).json({ success: false, message: 'Erro interno ao atualizar a solicitação.' });
     }
 });
+
+app.post(
+    '/api/admin/passaportes/:id/enviar-boleto',
+    auth.verificarAdmin,
+    uploadMemory.single('pdfFile'),
+    async (req, res) => {
+        let storagePath = null;
+        try {
+            const formPassaporteId = String(req.params.id || '');
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(formPassaporteId)) {
+                return res.status(400).json({ success: false, message: 'Solicitação de passaporte inválida.' });
+            }
+            if (!req.file || req.file.mimetype !== 'application/pdf') {
+                return res.status(400).json({ success: false, message: 'Selecione um arquivo PDF.' });
+            }
+            const cabecalhoPdf = req.file.buffer.subarray(0, 1024).toString('latin1');
+            if (!cabecalhoPdf.includes('%PDF-')) {
+                return res.status(400).json({ success: false, message: 'O conteúdo enviado não parece ser um PDF válido.' });
+            }
+            if (process.env.DISABLE_WHATSAPP === 'true') {
+                return res.status(409).json({ success: false, message: 'Envio real de WhatsApp está desativado neste ambiente.' });
+            }
+
+            const { data: pedido, error: pedidoError } = await supabase
+                .from('form_passaporte')
+                .select('id, nome, telefone')
+                .eq('id', formPassaporteId)
+                .maybeSingle();
+
+            if (pedidoError) throw pedidoError;
+            if (!pedido) return res.status(404).json({ success: false, message: 'Solicitação não encontrada.' });
+            if (!pedido.telefone) {
+                return res.status(400).json({ success: false, message: 'O pedido não tem telefone cadastrado.' });
+            }
+
+            const codigo = crypto.randomBytes(4).toString('hex').toUpperCase();
+            const nomeArquivo = `Guia_Taxa_PF_${formPassaporteId.slice(0, 8)}.pdf`;
+            storagePath = `passaporte/${formPassaporteId}/boleto-${Date.now()}-${crypto.randomBytes(5).toString('hex')}.pdf`;
+
+            const { error: uploadError } = await supabase.storage
+                .from('passaporte-documentos')
+                .upload(storagePath, req.file.buffer, {
+                    contentType: 'application/pdf',
+                    upsert: false
+                });
+
+            if (uploadError) throw uploadError;
+
+            const { data: documento, error: documentoError } = await supabase
+                .from('form_passaporte_documentos')
+                .insert({
+                    form_passaporte_id: formPassaporteId,
+                    tipo: 'boleto_pf',
+                    status: 'armazenado',
+                    storage_path: storagePath,
+                    nome_arquivo: nomeArquivo,
+                    mime_type: 'application/pdf',
+                    tamanho_bytes: req.file.size,
+                    codigo_confirmacao: codigo
+                })
+                .select('id')
+                .single();
+
+            if (documentoError) {
+                await supabase.storage.from('passaporte-documentos').remove([storagePath]);
+                throw documentoError;
+            }
+
+            const pdfEnviado = await enviarPDFWhatsApp(
+                pedido.telefone,
+                req.file.buffer,
+                pedido.nome,
+                nomeArquivo
+            );
+
+            if (!pdfEnviado) {
+                return res.status(502).json({
+                    success: false,
+                    message: 'A guia foi armazenada, mas o envio do PDF pelo WhatsApp não foi confirmado.'
+                });
+            }
+
+            const { error: atualizacaoError } = await supabase
+                .from('form_passaporte_documentos')
+                .update({ status: 'enviado', enviado_em: new Date().toISOString() })
+                .eq('id', documento.id);
+
+            if (atualizacaoError) throw atualizacaoError;
+
+            const primeiroNome = pedido.nome?.trim().split(/\s+/)[0] || 'Cliente';
+            const mensagem = `Olá ${primeiroNome}! Segue a guia da taxa oficial da Polícia Federal para o seu passaporte.\n\nEsta é a taxa do governo; não é o pagamento dos serviços da GetVisa.\n\nPara confirmar que recebeu a guia, responda: RECEBI ${codigo.slice(0, 4)}-${codigo.slice(4)}. Essa confirmação registra apenas o recebimento, não o pagamento.`;
+
+            const textoEnviado = await enviarWhatsApp(pedido.telefone, mensagem);
+            if (!textoEnviado) {
+                return res.status(502).json({
+                    success: false,
+                    documento_enviado: true,
+                    codigo_confirmacao: `${codigo.slice(0, 4)}-${codigo.slice(4)}`,
+                    message: 'O PDF foi enviado, mas a instrução de confirmação não foi. O código aparece para a equipe.'
+                });
+            }
+
+
+            return res.json({
+                success: true,
+                message: 'Guia enviada pelo WhatsApp.',
+                codigo_confirmacao: `${codigo.slice(0, 4)}-${codigo.slice(4)}`
+            });
+        } catch (error) {
+            console.error('Erro ao enviar guia de passaporte:', error);
+            return res.status(500).json({ success: false, message: 'Não foi possível enviar a guia.' });
+        }
+    }
+);
+
 app.get('/api/dashboard-data', auth.verificarApiKey, async (req, res) => {
     try {
         const { data: clientes, error: clientesError } = await supabase.from('clientes').select('*').order('created_at', { ascending: false });

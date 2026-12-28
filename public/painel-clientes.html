@@ -325,6 +325,21 @@ function renderClientes(clientes) {
         });
         acoesCell.appendChild(botaoAtualizar);
 
+
+        if (ehPassaporte) {
+            const botaoGuia = document.createElement('button');
+            botaoGuia.type = 'button';
+            botaoGuia.className = 'btn-guia-passaporte';
+            botaoGuia.textContent = '📄 Enviar guia PF';
+            botaoGuia.style.cssText = 'margin-left:5px;background:#0b7a53;color:white;border:0;padding:6px 10px;border-radius:4px;cursor:pointer;font-size:12px;';
+            botaoGuia.addEventListener('click', () => selecionarEEnviarGuiaPassaporte(
+                cliente.form_passaporte_id,
+                cliente.nome,
+                botaoGuia
+            ));
+            acoesCell.appendChild(botaoGuia);
+        }
+
         if (!ehPassaporte) {
             const botaoLink = document.createElement('button');
             botaoLink.type = 'button';
@@ -664,6 +679,63 @@ async function confirmarAtualizacaoPassaporte(formPassaporteId, botao) {
         botao.disabled = false;
         botao.textContent = '✅ Confirmar';
     }
+}
+
+
+async function selecionarEEnviarGuiaPassaporte(formPassaporteId, nome, botao) {
+    if (!window.confirm(`Enviar uma guia PDF pelo WhatsApp para o pedido de ${nome || 'Cliente'}? Use somente um pedido e telefone de teste controlados.`)) {
+        return;
+    }
+
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/pdf,.pdf';
+
+    input.addEventListener('change', async () => {
+        const arquivo = input.files?.[0];
+        input.remove();
+        if (!arquivo) return;
+
+        if (arquivo.type !== 'application/pdf' || arquivo.size > 10 * 1024 * 1024) {
+            showAlert('❌ Selecione um PDF de até 10 MB.', 'error');
+            return;
+        }
+
+        const textoOriginal = botao.textContent;
+        botao.disabled = true;
+        botao.textContent = '⏳ Enviando...';
+
+        try {
+            const dados = new FormData();
+            dados.append('pdfFile', arquivo);
+
+            const response = await fetch(
+                `/api/admin/passaportes/${encodeURIComponent(formPassaporteId)}/enviar-boleto`,
+                { method: 'POST', body: dados, credentials: 'same-origin' }
+            );
+            const result = await response.json();
+
+            if (!response.ok || !result.success) {
+                const codigo = result.codigo_confirmacao
+                    ? ` Código para a equipe: ${result.codigo_confirmacao}.`
+                    : '';
+                throw new Error((result.message || 'Não foi possível enviar a guia.') + codigo);
+            }
+
+            showAlert(
+                `✅ Guia enviada. Confirmação do cliente: RECEBI ${result.codigo_confirmacao}`,
+                'success'
+            );
+        } catch (error) {
+            showAlert(`❌ ${error.message || 'Erro ao enviar a guia.'}`, 'error');
+        } finally {
+            botao.disabled = false;
+            botao.textContent = textoOriginal;
+        }
+    }, { once: true });
+
+    document.body.appendChild(input);
+    input.click();
 }
 
 function abrirModal(telefone, nome) {
