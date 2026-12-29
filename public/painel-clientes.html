@@ -78,7 +78,20 @@
         <div class="stat-card"><div class="number" id="formularioEnviado">0</div><div class="label">Formulários Enviados</div></div>
     </div>
 
-    <div class="table-container">
+    <section id="filaComprovantes" style="background:white;padding:20px;border-radius:10px;box-shadow:0 2px 10px rgba(0,0,0,.1);margin-bottom:24px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+        <div>
+            <h2 style="color:#003366;margin-bottom:6px;">Comprovantes PF pendentes</h2>
+            <p style="color:#666;font-size:13px;">Confira o arquivo e vincule-o manualmente ao pedido correto.</p>
+        </div>
+        <button id="btnCarregarComprovantes" type="button" class="btn-atualizar"
+            onclick="carregarComprovantesPendentes()">Carregar pendentes</button>
+    </div>
+    <p style="margin-top:12px;font-size:13px;">Exibidos (máximo 100): <strong id="totalComprovantesPendentes">—</strong></p>
+    <div id="listaComprovantesPendentes" aria-live="polite" style="margin-top:12px;"></div>
+</section>
+
+<div class="table-container">
         <h2>📋 Lista de Clientes</h2>
         
         <!-- 🆕 BARRA DE FILTROS -->
@@ -743,6 +756,161 @@ async function selecionarEEnviarGuiaPassaporte(formPassaporteId, nome, botao) {
 
     document.body.appendChild(input);
     input.click();
+}
+
+
+async function carregarComprovantesPendentes() {
+    const botao = document.getElementById('btnCarregarComprovantes');
+    const lista = document.getElementById('listaComprovantesPendentes');
+    const total = document.getElementById('totalComprovantesPendentes');
+
+    botao.disabled = true;
+    lista.textContent = 'Carregando comprovantes...';
+
+    try {
+        const response = await fetch('/api/admin/passaporte/comprovantes-pendentes', {
+            credentials: 'same-origin'
+        });
+        const result = await response.json();
+
+        if (!response.ok || !result.success) {
+            throw new Error(result.message || 'Não foi possível carregar a fila.');
+        }
+
+        const comprovantes = Array.isArray(result.comprovantes) ? result.comprovantes : [];
+        total.textContent = String(comprovantes.length);
+        renderizarComprovantesPendentes(comprovantes);
+    } catch (error) {
+        lista.textContent = error.message || 'Erro ao carregar comprovantes.';
+    } finally {
+        botao.disabled = false;
+    }
+}
+
+function renderizarComprovantesPendentes(comprovantes) {
+    const lista = document.getElementById('listaComprovantesPendentes');
+    lista.replaceChildren();
+
+    if (!comprovantes.length) {
+        lista.textContent = 'Nenhum comprovante pendente.';
+        return;
+    }
+
+    const pedidos = todosClientes.filter(item => item.tipo_processo === 'passaporte');
+
+    comprovantes.forEach(comprovante => {
+        const card = document.createElement('div');
+        card.style.cssText = 'border:1px solid #ddd;border-radius:8px;padding:14px;margin-top:10px;display:grid;gap:10px;';
+
+        const nome = document.createElement('strong');
+        nome.textContent = comprovante.nome_arquivo || 'Comprovante';
+        card.appendChild(nome);
+
+        const detalhes = document.createElement('p');
+        const recebido = comprovante.recebido_em
+            ? new Date(comprovante.recebido_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+            : 'data indisponível';
+        const tamanho = Number(comprovante.tamanho_bytes || 0);
+        detalhes.textContent =
+            `Remetente: ${comprovante.telefone_remetente || 'não informado'} · ` +
+            `${comprovante.mime_type || 'tipo desconhecido'} · ` +
+            `${(tamanho / 1024 / 1024).toFixed(2)} MB · Recebido: ${recebido}`;
+        detalhes.style.cssText = 'font-size:13px;color:#555;overflow-wrap:anywhere;';
+        card.appendChild(detalhes);
+
+        const acoes = document.createElement('div');
+        acoes.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;';
+
+        const abrir = document.createElement('a');
+        abrir.href = `/api/admin/passaporte/comprovantes-pendentes/${encodeURIComponent(comprovante.id)}/arquivo`;
+        abrir.target = '_blank';
+        abrir.rel = 'noopener noreferrer';
+        abrir.textContent = 'Abrir comprovante';
+        abrir.style.cssText = 'color:#003366;font-weight:600;';
+        acoes.appendChild(abrir);
+
+        const pedidoSelect = document.createElement('select');
+        pedidoSelect.setAttribute('aria-label', 'Pedido de passaporte para vincular');
+        pedidoSelect.style.cssText = 'padding:7px;border:1px solid #bbb;border-radius:4px;min-width:240px;';
+
+        const opcaoInicial = document.createElement('option');
+        opcaoInicial.value = '';
+        opcaoInicial.textContent = 'Selecione o pedido correto';
+        pedidoSelect.appendChild(opcaoInicial);
+
+        pedidos.forEach(pedido => {
+            const opcao = document.createElement('option');
+            opcao.value = pedido.form_passaporte_id;
+            opcao.textContent = `${pedido.nome || 'Cliente'} — ${pedido.telefone || 'sem telefone'}`;
+            pedidoSelect.appendChild(opcao);
+        });
+        acoes.appendChild(pedidoSelect);
+
+        const vincular = document.createElement('button');
+        vincular.type = 'button';
+        vincular.textContent = 'Vincular';
+        vincular.className = 'btn-atualizar';
+        vincular.disabled = pedidos.length === 0;
+        vincular.addEventListener('click', async () => {
+            if (!pedidoSelect.value) {
+                showAlert('Selecione o pedido correto antes de vincular.', 'error');
+                return;
+            }
+            if (!window.confirm('Confirma vincular este comprovante ao pedido selecionado?')) return;
+
+            vincular.disabled = true;
+            try {
+                const response = await fetch(
+                    `/api/admin/passaporte/comprovantes-pendentes/${encodeURIComponent(comprovante.id)}/vincular`,
+                    {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ form_passaporte_id: pedidoSelect.value })
+                    }
+                );
+                const result = await response.json();
+                if (!response.ok || !result.success) {
+                    throw new Error(result.message || 'Não foi possível vincular o comprovante.');
+                }
+                showAlert('Comprovante vinculado para conferência.', 'success');
+                await carregarComprovantesPendentes();
+            } catch (error) {
+                showAlert(error.message || 'Erro ao vincular comprovante.', 'error');
+                vincular.disabled = false;
+            }
+        });
+        acoes.appendChild(vincular);
+
+        const recusar = document.createElement('button');
+        recusar.type = 'button';
+        recusar.textContent = 'Recusar';
+        recusar.style.cssText = 'background:#a52828;color:white;border:0;padding:7px 12px;border-radius:4px;cursor:pointer;';
+        recusar.addEventListener('click', async () => {
+            if (!window.confirm('Confirma recusar este comprovante?')) return;
+
+            recusar.disabled = true;
+            try {
+                const response = await fetch(
+                    `/api/admin/passaporte/comprovantes-pendentes/${encodeURIComponent(comprovante.id)}/recusar`,
+                    { method: 'POST', credentials: 'same-origin' }
+                );
+                const result = await response.json();
+                if (!response.ok || !result.success) {
+                    throw new Error(result.message || 'Não foi possível recusar o comprovante.');
+                }
+                showAlert('Comprovante recusado.', 'success');
+                await carregarComprovantesPendentes();
+            } catch (error) {
+                showAlert(error.message || 'Erro ao recusar comprovante.', 'error');
+                recusar.disabled = false;
+            }
+        });
+        acoes.appendChild(recusar);
+
+        card.appendChild(acoes);
+        lista.appendChild(card);
+    });
 }
 
 function abrirModal(telefone, nome) {

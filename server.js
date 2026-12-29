@@ -5668,10 +5668,89 @@ res.json({ success: true, message: 'PDF processado e enviado com sucesso!', data
 });
 
 app.post('/api/webhook/zapi', async (req, res) => {
+    const token = process.env.ZAPI_TOKEN;
+    const recebido = req.get('z-api-token');
+    const esperado = Buffer.from(typeof token === 'string' ? token : '', 'utf8');
+    const valor = Buffer.from(typeof recebido === 'string' ? recebido : '', 'utf8');
+
+    if (!token) return res.status(503).send('Webhook não configurado.');
+    if (esperado.length !== valor.length ||
+        !crypto.timingSafeEqual(esperado, valor) ||
+        req.get('origin') !== 'https://api.z-api.io') {
+        return res.status(401).send('Não autorizado.');
+    }
+
     res.status(200).send('OK');
     (async () => {
         try {
             const body = req.body || {};
+
+            // Captura restrita: registra metadados somente com segredo válido.
+            // Não baixa o anexo nem registra telefone, conteúdo ou URL completa.
+            const documentoUrl = typeof body.document?.documentUrl === 'string'
+                ? body.document.documentUrl
+                : null;
+            const imagemUrl = typeof body.image?.imageUrl === 'string'
+                ? body.image.imageUrl
+                : null;
+            const anexo = documentoUrl
+                ? { tipo: 'documento', url: documentoUrl, mimeType: body.document?.mimeType }
+                : imagemUrl
+                    ? { tipo: 'imagem', url: imagemUrl, mimeType: body.image?.mimeType }
+                    : null;
+
+            const telefoneAnexo = body.phone || body.from || '';
+            if (anexo &&
+                Boolean(telefoneAnexo) &&
+                body.isGroup !== true &&
+                body.fromMe !== true &&
+                body.isStatusReply !== true &&
+                body.isNewsletter !== true &&
+                body.isBroadcast !== true &&
+                body.broadcast !== true &&
+                !(typeof telefoneAnexo === 'string' && telefoneAnexo.includes('-group'))) {
+                const segredoConfigurado = process.env.ZAPI_TOKEN;
+                const segredoRecebido = req.get('z-api-token');
+                let autorizado = false;
+
+                if (typeof segredoConfigurado === 'string' &&
+                    segredoConfigurado.length > 0 &&
+                    typeof segredoRecebido === 'string' &&
+                    req.get('origin') === 'https://api.z-api.io') {
+                    const esperado = Buffer.from(segredoConfigurado, 'utf8');
+                    const recebido = Buffer.from(segredoRecebido, 'utf8');
+
+                    if (esperado.length === recebido.length) {
+                        autorizado = crypto.timingSafeEqual(esperado, recebido);
+                    }
+                }
+
+                if (autorizado) {
+                    let dominio = null;
+                    try {
+                        const urlMidia = new URL(anexo.url);
+                        if (urlMidia.protocol === 'https:') {
+                            dominio = urlMidia.hostname.toLowerCase();
+                        }
+                    } catch (_) {}
+
+                    console.log('ZAPI_ATTACHMENT_META', JSON.stringify({
+                        tipo: anexo.tipo,
+                        instanceId: typeof body.instanceId === 'string'
+                            ? body.instanceId.slice(0, 128)
+                            : null,
+                        messageId: typeof body.messageId === 'string'
+                            ? body.messageId.slice(0, 128)
+                            : null,
+                        mimeType: typeof anexo.mimeType === 'string'
+                            ? anexo.mimeType.slice(0, 100)
+                            : null,
+                        dominio
+                    }));
+                } else {
+                    console.warn('Metadados de anexo não registrados: segredo ausente ou inválido.');
+                }
+            }
 
             // ============================================================
             // 🚨 FILTROS DE SEGURANÇA — ignora tipos de mensagem que NÃO
@@ -6595,6 +6674,180 @@ app.post(
         }
     }
 );
+
+app.get('/api/admin/passaporte/comprovantes-pendentes', auth.verificarAdmin, async (req, res) => {
+    try {
+        const { data, error } = await supabase
+            .from('form_passaporte_comprovantes_pendentes')
+            .select('id, telefone_remetente, nome_arquivo, mime_type, tamanho_bytes, recebido_em')
+            .eq('status', 'pendente')
+            .order('recebido_em', { ascending: false })
+            .limit(100);
+
+        if (error) throw error;
+        return res.json({ success: true, comprovantes: data || [] });
+    } catch (error) {
+        console.error('Erro ao listar comprovantes pendentes:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível carregar a fila.' });
+    }
+});
+
+app.get('/api/admin/passaporte/comprovantes-pendentes/:id/arquivo', auth.verificarAdmin, async (req, res) => {
+    try {
+        const id = String(req.params.id || '');
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+            return res.status(400).send('Comprovante inválido.');
+        }
+
+        const { data: comprovante, error } = await supabase
+            .from('form_passaporte_comprovantes_pendentes')
+            .select('storage_path, nome_arquivo, mime_type')
+            .eq('id', id)
+            .eq('status', 'pendente')
+            .maybeSingle();
+
+        if (error) throw error;
+        if (!comprovante) return res.status(404).send('Comprovante não encontrado.');
+
+        const tiposPermitidos = new Set([
+            'application/pdf',
+            'image/jpeg',
+            'image/png',
+            'image/webp'
+        ]);
+        if (!tiposPermitidos.has(comprovante.mime_type)) {
+            return res.status(415).send('Tipo de arquivo não permitido.');
+        }
+
+        const { data: arquivo, error: downloadError } = await supabase.storage
+            .from('passaporte-documentos')
+            .download(comprovante.storage_path);
+
+        if (downloadError) throw downloadError;
+
+        const buffer = Buffer.from(await arquivo.arrayBuffer());
+        const nomeSeguro = String(comprovante.nome_arquivo || 'comprovante')
+            .replace(/[^a-zA-Z0-9._-]/g, '_');
+
+        res.setHeader('Content-Type', comprovante.mime_type);
+        res.setHeader('Content-Disposition', `inline; filename="${nomeSeguro}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.send(buffer);
+    } catch (error) {
+        console.error('Erro ao abrir comprovante pendente:', error);
+        return res.status(500).send('Não foi possível abrir o comprovante.');
+    }
+});
+
+app.post('/api/admin/passaporte/comprovantes-pendentes/:id/vincular', auth.verificarAdmin, async (req, res) => {
+    let documentoId = null;
+
+    try {
+        const id = String(req.params.id || '');
+        const formPassaporteId = String(req.body?.form_passaporte_id || '');
+        const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+        if (!uuid.test(id) || !uuid.test(formPassaporteId)) {
+            return res.status(400).json({ success: false, message: 'Identificador inválido.' });
+        }
+
+        const { data: comprovante, error: comprovanteError } = await supabase
+            .from('form_passaporte_comprovantes_pendentes')
+            .select('id, storage_path, nome_arquivo, mime_type, tamanho_bytes, recebido_em')
+            .eq('id', id)
+            .eq('status', 'pendente')
+            .maybeSingle();
+
+        if (comprovanteError) throw comprovanteError;
+        if (!comprovante) {
+            return res.status(404).json({ success: false, message: 'Comprovante pendente não encontrado.' });
+        }
+
+        const { data: pedido, error: pedidoError } = await supabase
+            .from('form_passaporte')
+            .select('id')
+            .eq('id', formPassaporteId)
+            .maybeSingle();
+
+        if (pedidoError) throw pedidoError;
+        if (!pedido) {
+            return res.status(404).json({ success: false, message: 'Pedido de passaporte não encontrado.' });
+        }
+
+        const { data: documento, error: insertError } = await supabase
+            .from('form_passaporte_documentos')
+            .insert({
+                form_passaporte_id: formPassaporteId,
+                tipo: 'comprovante_pf',
+                status: 'em_conferencia',
+                storage_path: comprovante.storage_path,
+                nome_arquivo: comprovante.nome_arquivo,
+                mime_type: comprovante.mime_type,
+                tamanho_bytes: comprovante.tamanho_bytes,
+                recebido_em: comprovante.recebido_em
+            })
+            .select('id')
+            .single();
+
+        if (insertError) throw insertError;
+        documentoId = documento.id;
+
+        const { data: atualizado, error: updateError } = await supabase
+            .from('form_passaporte_comprovantes_pendentes')
+            .update({
+                status: 'vinculado',
+                form_passaporte_id: formPassaporteId,
+                documento_id: documentoId,
+                vinculado_em: new Date().toISOString()
+            })
+            .eq('id', id)
+            .eq('status', 'pendente')
+            .select('id')
+            .maybeSingle();
+
+        if (updateError) throw updateError;
+        if (!atualizado) {
+            await supabase.from('form_passaporte_documentos').delete().eq('id', documentoId);
+            return res.status(409).json({ success: false, message: 'O comprovante já foi tratado por outra pessoa.' });
+        }
+
+        return res.json({ success: true, documento_id: documentoId });
+    } catch (error) {
+        if (documentoId) {
+            await supabase.from('form_passaporte_documentos').delete().eq('id', documentoId);
+        }
+        console.error('Erro ao vincular comprovante:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível vincular o comprovante.' });
+    }
+});
+
+app.post('/api/admin/passaporte/comprovantes-pendentes/:id/recusar', auth.verificarAdmin, async (req, res) => {
+    try {
+        const id = String(req.params.id || '');
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+            return res.status(400).json({ success: false, message: 'Comprovante inválido.' });
+        }
+
+        const { data, error } = await supabase
+            .from('form_passaporte_comprovantes_pendentes')
+            .update({ status: 'recusado' })
+            .eq('id', id)
+            .eq('status', 'pendente')
+            .select('id')
+            .maybeSingle();
+
+        if (error) throw error;
+        if (!data) {
+            return res.status(404).json({ success: false, message: 'Comprovante pendente não encontrado.' });
+        }
+
+        return res.json({ success: true });
+    } catch (error) {
+        console.error('Erro ao recusar comprovante:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível recusar o comprovante.' });
+    }
+});
 
 app.get('/api/dashboard-data', auth.verificarApiKey, async (req, res) => {
     try {
