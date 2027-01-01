@@ -5752,6 +5752,201 @@ app.post('/api/webhook/zapi', async (req, res) => {
                 }
             }
 
+            // Recebe anexos de conversas individuais; o debounce continua exclusivo para texto.
+            if (anexo) {
+                const telefoneAnexo = body.phone || body.from || '';
+                const ignorarAnexo =
+                    !telefoneAnexo ||
+                    body.isGroup === true ||
+                    body.fromMe === true ||
+                    body.isStatusReply === true ||
+                    body.isNewsletter === true ||
+                    body.isBroadcast === true ||
+                    body.broadcast === true ||
+                    (typeof telefoneAnexo === 'string' && telefoneAnexo.includes('-group'));
+
+                if (ignorarAnexo) return;
+
+                let storagePath = null;
+                try {
+                    if (!supabase) throw new Error('Supabase indisponível.');
+
+                    const instanceId = typeof body.instanceId === 'string'
+                        ? body.instanceId.trim()
+                        : '';
+                    const messageId = typeof body.messageId === 'string'
+                        ? body.messageId.trim()
+                        : '';
+                    const telefoneSeguro = String(telefoneAnexo).slice(0, 64);
+
+                    if (!instanceId || instanceId.length > 128 ||
+                        !messageId || messageId.length > 128 ||
+                        !telefoneSeguro) {
+                        throw new Error('Identificadores do anexo inválidos.');
+                    }
+
+                    const urlMidia = new URL(anexo.url);
+                    if (urlMidia.protocol !== 'https:' ||
+                        urlMidia.hostname.toLowerCase() !== 'f004.backblazeb2.com' ||
+                        urlMidia.username ||
+                        urlMidia.password ||
+                        (urlMidia.port && urlMidia.port !== '443')) {
+                        throw new Error('Domínio do anexo não permitido.');
+                    }
+
+                    const extensoes = {
+                        'application/pdf': 'pdf',
+                        'image/jpeg': 'jpg',
+                        'image/png': 'png',
+                        'image/webp': 'webp'
+                    };
+                    const mimeType = typeof anexo.mimeType === 'string'
+                        ? anexo.mimeType.split(';')[0].trim().toLowerCase()
+                        : '';
+                    const extensao = extensoes[mimeType];
+                    const limiteBytes = 10 * 1024 * 1024;
+
+                    if (!extensao) throw new Error('Tipo de anexo não permitido.');
+
+                    const { data: existente, error: buscaError } = await supabase
+                        .from('form_passaporte_comprovantes_pendentes')
+                        .select('id')
+                        .eq('instance_id', instanceId)
+                        .eq('message_id', messageId)
+                        .maybeSingle();
+
+                    if (buscaError) throw buscaError;
+                    if (existente) return;
+
+                    const respostaArquivo = await fetch(urlMidia, {
+                        redirect: 'error',
+                        signal: AbortSignal.timeout(20000),
+                        headers: { Accept: mimeType }
+                    });
+
+                    if (!respostaArquivo.ok) {
+                        throw new Error('Não foi possível baixar o anexo.');
+                    }
+
+                    const mimeRemoto = (respostaArquivo.headers.get('content-type') || '')
+                        .split(';')[0]
+                        .trim()
+                        .toLowerCase();
+
+                    if (mimeRemoto &&
+                        mimeRemoto !== 'application/octet-stream' &&
+                        mimeRemoto !== mimeType) {
+                        throw new Error('O tipo recebido não corresponde ao informado.');
+                    }
+
+                    const tamanhoInformado = respostaArquivo.headers.get('content-length');
+                    if (tamanhoInformado &&
+                        (!/^\d+$/.test(tamanhoInformado) ||
+                         Number(tamanhoInformado) > limiteBytes)) {
+                        throw new Error('Anexo acima do limite permitido.');
+                    }
+
+                    const partes = [];
+                    let tamanhoTotal = 0;
+
+                    for await (const parte of respostaArquivo.body) {
+                        const bufferParte = Buffer.from(parte);
+                        tamanhoTotal += bufferParte.length;
+
+                        if (tamanhoTotal > limiteBytes) {
+                            await respostaArquivo.body.cancel().catch(() => {});
+                            throw new Error('Anexo acima do limite permitido.');
+                        }
+
+                        partes.push(bufferParte);
+                    }
+
+                    const bufferArquivo = Buffer.concat(partes);
+                    const assinaturaValida =
+                        (mimeType === 'application/pdf' &&
+                            bufferArquivo.subarray(0, 5).toString() === '%PDF-') ||
+                        (mimeType === 'image/jpeg' &&
+                            bufferArquivo.length >= 3 &&
+                            bufferArquivo[0] === 0xff &&
+                            bufferArquivo[1] === 0xd8 &&
+                            bufferArquivo[2] === 0xff) ||
+                        (mimeType === 'image/png' &&
+                            bufferArquivo.subarray(0, 8).equals(
+                                Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+                            )) ||
+                        (mimeType === 'image/webp' &&
+                            bufferArquivo.subarray(0, 4).toString() === 'RIFF' &&
+                            bufferArquivo.subarray(8, 12).toString() === 'WEBP');
+
+                    if (!bufferArquivo.length || !assinaturaValida) {
+                        throw new Error('Conteúdo do anexo inválido.');
+                    }
+
+                    const hash = crypto.createHash('sha256')
+                        .update(`${instanceId}:${messageId}`)
+                        .digest('hex');
+                    const nomeArquivo =
+                        `comprovante-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${extensao}`;
+                    storagePath =
+                        `passaporte/comprovantes-pendentes/${hash}-${crypto.randomBytes(6).toString('hex')}.${extensao}`;
+
+                    const { error: uploadError } = await supabase.storage
+                        .from('passaporte-documentos')
+                        .upload(storagePath, bufferArquivo, {
+                            contentType: mimeType,
+                            upsert: false
+                        });
+
+                    if (uploadError) throw uploadError;
+
+                    const { error: insertError } = await supabase
+                        .from('form_passaporte_comprovantes_pendentes')
+                        .insert({
+                            instance_id: instanceId,
+                            message_id: messageId,
+                            telefone_remetente: telefoneSeguro,
+                            storage_path: storagePath,
+                            nome_arquivo: nomeArquivo,
+                            mime_type: mimeType,
+                            tamanho_bytes: bufferArquivo.length,
+                            status: 'pendente'
+                        });
+
+                    if (insertError) {
+                        await supabase.storage
+                            .from('passaporte-documentos')
+                            .remove([storagePath]);
+                        storagePath = null;
+
+                        if (insertError.code === '23505') {
+                            const { data: duplicado, error: duplicadoError } = await supabase
+                                .from('form_passaporte_comprovantes_pendentes')
+                                .select('id')
+                                .eq('instance_id', instanceId)
+                                .eq('message_id', messageId)
+                                .maybeSingle();
+
+                            if (duplicadoError) throw duplicadoError;
+                            if (duplicado) return;
+                        }
+
+                        throw insertError;
+                    }
+
+                    console.log('Comprovante recebido e armazenado na fila.');
+                } catch (_) {
+                    if (storagePath) {
+                        await supabase.storage
+                            .from('passaporte-documentos')
+                            .remove([storagePath])
+                            .catch(() => {});
+                    }
+                    console.error('Não foi possível armazenar o anexo recebido pela Z-API.');
+                }
+
+                return;
+            }
+
             // ============================================================
             // 🚨 FILTROS DE SEGURANÇA — ignora tipos de mensagem que NÃO
             // devem ser processados pelo bot
