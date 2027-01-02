@@ -521,7 +521,7 @@ async function enviarWhatsApp(telefone, mensagem, isNotificacao = false) {
     }
 }
 
-async function enviarPDFWhatsApp(telefone, pdfBuffer, nomeCliente) {
+async function enviarPDFWhatsApp(telefone, pdfBuffer, nomeCliente, nomeArquivo) {
     try {
         const instance = process.env.ZAPI_INSTANCE;
         const token = process.env.ZAPI_TOKEN;
@@ -544,7 +544,7 @@ async function enviarPDFWhatsApp(telefone, pdfBuffer, nomeCliente) {
             body: JSON.stringify({
                 phone: telefoneFormatado,
                 document: base64PDF,
-                fileName: `DS160_${nomeCliente || 'cliente'}.pdf`,
+                fileName: nomeArquivo || `DS160_${nomeCliente || 'cliente'}.pdf`,
                 mimeType: 'application/pdf'
             })
         });
@@ -1815,6 +1815,60 @@ async function processarMensagem(phone, message) {
     const telefoneLimpo = limparTelefone(phone);
     if (!telefoneLimpo || telefoneLimpo.length < 10) {
         console.log(`⚠️ Telefone inválido: ${telefoneLimpo}`);
+        return;
+    }
+
+
+    const confirmacaoGuia = String(message || '').trim().match(/^RECEBI\s+([A-F0-9]{4})[- ]?([A-F0-9]{4})$/i);
+    if (confirmacaoGuia) {
+        try {
+            const codigo = `${confirmacaoGuia[1]}${confirmacaoGuia[2]}`.toUpperCase();
+            const { data: documento, error: documentoError } = await supabase
+                .from('form_passaporte_documentos')
+                .select('id, status, form_passaporte_id')
+                .eq('codigo_confirmacao', codigo)
+                .eq('tipo', 'boleto_pf')
+                .maybeSingle();
+
+            if (documentoError) throw documentoError;
+            if (!documento) return;
+
+            const { data: pedido, error: pedidoError } = await supabase
+                .from('form_passaporte')
+                .select('telefone, nome')
+                .eq('id', documento.form_passaporte_id)
+                .maybeSingle();
+
+            if (pedidoError) throw pedidoError;
+
+            const telefoneMensagem = telefoneReal(phone);
+            const telefonePedido = telefoneReal(pedido?.telefone);
+            if (!telefoneMensagem || !telefonePedido || telefoneMensagem !== telefonePedido) return;
+
+            if (documento.status === 'recebido') {
+                await enviarWhatsApp(phone, '✅ O recebimento desta guia já está confirmado. Isso não confirma o pagamento da taxa.');
+                return;
+            }
+            if (documento.status !== 'enviado') return;
+
+            const { data: atualizado, error: atualizacaoError } = await supabase
+                .from('form_passaporte_documentos')
+                .update({ status: 'recebido', recebido_em: new Date().toISOString() })
+                .eq('id', documento.id)
+                .eq('status', 'enviado')
+                .select('id')
+                .maybeSingle();
+
+            if (atualizacaoError) throw atualizacaoError;
+            if (atualizado) {
+                await enviarWhatsApp(
+                    phone,
+                    '✅ Recebimento da guia confirmado. Esta confirmação não significa que a taxa da Polícia Federal foi paga; a equipe ainda precisa conferir o pagamento.'
+                );
+            }
+        } catch (error) {
+            console.error('Erro ao registrar confirmação de guia de passaporte:', error);
+        }
         return;
     }
 
@@ -5614,10 +5668,284 @@ res.json({ success: true, message: 'PDF processado e enviado com sucesso!', data
 });
 
 app.post('/api/webhook/zapi', async (req, res) => {
+    const token = process.env.ZAPI_TOKEN;
+    const recebido = req.get('z-api-token');
+    const esperado = Buffer.from(typeof token === 'string' ? token : '', 'utf8');
+    const valor = Buffer.from(typeof recebido === 'string' ? recebido : '', 'utf8');
+
+    if (!token) return res.status(503).send('Webhook não configurado.');
+    if (esperado.length !== valor.length ||
+        !crypto.timingSafeEqual(esperado, valor) ||
+        req.get('origin') !== 'https://api.z-api.io') {
+        return res.status(401).send('Não autorizado.');
+    }
+
     res.status(200).send('OK');
     (async () => {
         try {
             const body = req.body || {};
+
+            // Captura restrita: registra metadados somente com segredo válido.
+            // Não baixa o anexo nem registra telefone, conteúdo ou URL completa.
+            const documentoUrl = typeof body.document?.documentUrl === 'string'
+                ? body.document.documentUrl
+                : null;
+            const imagemUrl = typeof body.image?.imageUrl === 'string'
+                ? body.image.imageUrl
+                : null;
+            const anexo = documentoUrl
+                ? { tipo: 'documento', url: documentoUrl, mimeType: body.document?.mimeType }
+                : imagemUrl
+                    ? { tipo: 'imagem', url: imagemUrl, mimeType: body.image?.mimeType }
+                    : null;
+
+            const telefoneAnexo = body.phone || body.from || '';
+            if (anexo &&
+                Boolean(telefoneAnexo) &&
+                body.isGroup !== true &&
+                body.fromMe !== true &&
+                body.isStatusReply !== true &&
+                body.isNewsletter !== true &&
+                body.isBroadcast !== true &&
+                body.broadcast !== true &&
+                !(typeof telefoneAnexo === 'string' && telefoneAnexo.includes('-group'))) {
+                const segredoConfigurado = process.env.ZAPI_TOKEN;
+                const segredoRecebido = req.get('z-api-token');
+                let autorizado = false;
+
+                if (typeof segredoConfigurado === 'string' &&
+                    segredoConfigurado.length > 0 &&
+                    typeof segredoRecebido === 'string' &&
+                    req.get('origin') === 'https://api.z-api.io') {
+                    const esperado = Buffer.from(segredoConfigurado, 'utf8');
+                    const recebido = Buffer.from(segredoRecebido, 'utf8');
+
+                    if (esperado.length === recebido.length) {
+                        autorizado = crypto.timingSafeEqual(esperado, recebido);
+                    }
+                }
+
+                if (autorizado) {
+                    let dominio = null;
+                    try {
+                        const urlMidia = new URL(anexo.url);
+                        if (urlMidia.protocol === 'https:') {
+                            dominio = urlMidia.hostname.toLowerCase();
+                        }
+                    } catch (_) {}
+
+                    console.log('ZAPI_ATTACHMENT_META', JSON.stringify({
+                        tipo: anexo.tipo,
+                        instanceId: typeof body.instanceId === 'string'
+                            ? body.instanceId.slice(0, 128)
+                            : null,
+                        messageId: typeof body.messageId === 'string'
+                            ? body.messageId.slice(0, 128)
+                            : null,
+                        mimeType: typeof anexo.mimeType === 'string'
+                            ? anexo.mimeType.slice(0, 100)
+                            : null,
+                        dominio
+                    }));
+                } else {
+                    console.warn('Metadados de anexo não registrados: segredo ausente ou inválido.');
+                }
+            }
+
+            // Recebe anexos de conversas individuais; o debounce continua exclusivo para texto.
+            if (anexo) {
+                const telefoneAnexo = body.phone || body.from || '';
+                const ignorarAnexo =
+                    !telefoneAnexo ||
+                    body.isGroup === true ||
+                    body.fromMe === true ||
+                    body.isStatusReply === true ||
+                    body.isNewsletter === true ||
+                    body.isBroadcast === true ||
+                    body.broadcast === true ||
+                    (typeof telefoneAnexo === 'string' && telefoneAnexo.includes('-group'));
+
+                if (ignorarAnexo) return;
+
+                let storagePath = null;
+                try {
+                    if (!supabase) throw new Error('Supabase indisponível.');
+
+                    const instanceId = typeof body.instanceId === 'string'
+                        ? body.instanceId.trim()
+                        : '';
+                    const messageId = typeof body.messageId === 'string'
+                        ? body.messageId.trim()
+                        : '';
+                    const telefoneSeguro = String(telefoneAnexo).slice(0, 64);
+
+                    if (!instanceId || instanceId.length > 128 ||
+                        !messageId || messageId.length > 128 ||
+                        !telefoneSeguro) {
+                        throw new Error('Identificadores do anexo inválidos.');
+                    }
+
+                    const urlMidia = new URL(anexo.url);
+                    if (urlMidia.protocol !== 'https:' ||
+                        urlMidia.hostname.toLowerCase() !== 'f004.backblazeb2.com' ||
+                        urlMidia.username ||
+                        urlMidia.password ||
+                        (urlMidia.port && urlMidia.port !== '443')) {
+                        throw new Error('Domínio do anexo não permitido.');
+                    }
+
+                    const extensoes = {
+                        'application/pdf': 'pdf',
+                        'image/jpeg': 'jpg',
+                        'image/png': 'png',
+                        'image/webp': 'webp'
+                    };
+                    const mimeType = typeof anexo.mimeType === 'string'
+                        ? anexo.mimeType.split(';')[0].trim().toLowerCase()
+                        : '';
+                    const extensao = extensoes[mimeType];
+                    const limiteBytes = 10 * 1024 * 1024;
+
+                    if (!extensao) throw new Error('Tipo de anexo não permitido.');
+
+                    const { data: existente, error: buscaError } = await supabase
+                        .from('form_passaporte_comprovantes_pendentes')
+                        .select('id')
+                        .eq('instance_id', instanceId)
+                        .eq('message_id', messageId)
+                        .maybeSingle();
+
+                    if (buscaError) throw buscaError;
+                    if (existente) return;
+
+                    const respostaArquivo = await fetch(urlMidia, {
+                        redirect: 'error',
+                        signal: AbortSignal.timeout(20000),
+                        headers: { Accept: mimeType }
+                    });
+
+                    if (!respostaArquivo.ok) {
+                        throw new Error('Não foi possível baixar o anexo.');
+                    }
+
+                    const mimeRemoto = (respostaArquivo.headers.get('content-type') || '')
+                        .split(';')[0]
+                        .trim()
+                        .toLowerCase();
+
+                    if (mimeRemoto &&
+                        mimeRemoto !== 'application/octet-stream' &&
+                        mimeRemoto !== mimeType) {
+                        throw new Error('O tipo recebido não corresponde ao informado.');
+                    }
+
+                    const tamanhoInformado = respostaArquivo.headers.get('content-length');
+                    if (tamanhoInformado &&
+                        (!/^\d+$/.test(tamanhoInformado) ||
+                         Number(tamanhoInformado) > limiteBytes)) {
+                        throw new Error('Anexo acima do limite permitido.');
+                    }
+
+                    const partes = [];
+                    let tamanhoTotal = 0;
+
+                    for await (const parte of respostaArquivo.body) {
+                        const bufferParte = Buffer.from(parte);
+                        tamanhoTotal += bufferParte.length;
+
+                        if (tamanhoTotal > limiteBytes) {
+                            await respostaArquivo.body.cancel().catch(() => {});
+                            throw new Error('Anexo acima do limite permitido.');
+                        }
+
+                        partes.push(bufferParte);
+                    }
+
+                    const bufferArquivo = Buffer.concat(partes);
+                    const assinaturaValida =
+                        (mimeType === 'application/pdf' &&
+                            bufferArquivo.subarray(0, 5).toString() === '%PDF-') ||
+                        (mimeType === 'image/jpeg' &&
+                            bufferArquivo.length >= 3 &&
+                            bufferArquivo[0] === 0xff &&
+                            bufferArquivo[1] === 0xd8 &&
+                            bufferArquivo[2] === 0xff) ||
+                        (mimeType === 'image/png' &&
+                            bufferArquivo.subarray(0, 8).equals(
+                                Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+                            )) ||
+                        (mimeType === 'image/webp' &&
+                            bufferArquivo.subarray(0, 4).toString() === 'RIFF' &&
+                            bufferArquivo.subarray(8, 12).toString() === 'WEBP');
+
+                    if (!bufferArquivo.length || !assinaturaValida) {
+                        throw new Error('Conteúdo do anexo inválido.');
+                    }
+
+                    const hash = crypto.createHash('sha256')
+                        .update(`${instanceId}:${messageId}`)
+                        .digest('hex');
+                    const nomeArquivo =
+                        `comprovante-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${extensao}`;
+                    storagePath =
+                        `passaporte/comprovantes-pendentes/${hash}-${crypto.randomBytes(6).toString('hex')}.${extensao}`;
+
+                    const { error: uploadError } = await supabase.storage
+                        .from('passaporte-documentos')
+                        .upload(storagePath, bufferArquivo, {
+                            contentType: mimeType,
+                            upsert: false
+                        });
+
+                    if (uploadError) throw uploadError;
+
+                    const { error: insertError } = await supabase
+                        .from('form_passaporte_comprovantes_pendentes')
+                        .insert({
+                            instance_id: instanceId,
+                            message_id: messageId,
+                            telefone_remetente: telefoneSeguro,
+                            storage_path: storagePath,
+                            nome_arquivo: nomeArquivo,
+                            mime_type: mimeType,
+                            tamanho_bytes: bufferArquivo.length,
+                            status: 'pendente'
+                        });
+
+                    if (insertError) {
+                        await supabase.storage
+                            .from('passaporte-documentos')
+                            .remove([storagePath]);
+                        storagePath = null;
+
+                        if (insertError.code === '23505') {
+                            const { data: duplicado, error: duplicadoError } = await supabase
+                                .from('form_passaporte_comprovantes_pendentes')
+                                .select('id')
+                                .eq('instance_id', instanceId)
+                                .eq('message_id', messageId)
+                                .maybeSingle();
+
+                            if (duplicadoError) throw duplicadoError;
+                            if (duplicado) return;
+                        }
+
+                        throw insertError;
+                    }
+
+                    console.log('Comprovante recebido e armazenado na fila.');
+                } catch (_) {
+                    if (storagePath) {
+                        await supabase.storage
+                            .from('passaporte-documentos')
+                            .remove([storagePath])
+                            .catch(() => {});
+                    }
+                    console.error('Não foi possível armazenar o anexo recebido pela Z-API.');
+                }
+
+                return;
+            }
 
             // ============================================================
             // 🚨 FILTROS DE SEGURANÇA — ignora tipos de mensagem que NÃO
@@ -6416,6 +6744,306 @@ app.post('/api/admin/atualizar-status-passaporte', auth.verificarApiKey, async (
         return res.status(500).json({ success: false, message: 'Erro interno ao atualizar a solicitação.' });
     }
 });
+
+app.post(
+    '/api/admin/passaportes/:id/enviar-boleto',
+    auth.verificarAdmin,
+    uploadMemory.single('pdfFile'),
+    async (req, res) => {
+        let storagePath = null;
+        try {
+            const formPassaporteId = String(req.params.id || '');
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(formPassaporteId)) {
+                return res.status(400).json({ success: false, message: 'Solicitação de passaporte inválida.' });
+            }
+            if (!req.file || req.file.mimetype !== 'application/pdf') {
+                return res.status(400).json({ success: false, message: 'Selecione um arquivo PDF.' });
+            }
+            const cabecalhoPdf = req.file.buffer.subarray(0, 1024).toString('latin1');
+            if (!cabecalhoPdf.includes('%PDF-')) {
+                return res.status(400).json({ success: false, message: 'O conteúdo enviado não parece ser um PDF válido.' });
+            }
+            const modoArmazenamentoTeste = process.env.PASSPORT_GUIDE_STORAGE_ONLY === 'true';
+            if (process.env.DISABLE_WHATSAPP === 'true' && !modoArmazenamentoTeste) {
+                return res.status(409).json({ success: false, message: 'Envio real de WhatsApp está desativado neste ambiente.' });
+            }
+
+            const { data: pedido, error: pedidoError } = await supabase
+                .from('form_passaporte')
+                .select('id, nome, telefone')
+                .eq('id', formPassaporteId)
+                .maybeSingle();
+
+            if (pedidoError) throw pedidoError;
+            if (!pedido) return res.status(404).json({ success: false, message: 'Solicitação não encontrada.' });
+            if (!pedido.telefone) {
+                return res.status(400).json({ success: false, message: 'O pedido não tem telefone cadastrado.' });
+            }
+
+            const codigo = modoArmazenamentoTeste
+                ? null
+                : crypto.randomBytes(4).toString('hex').toUpperCase();
+            const nomeArquivo = `Guia_Taxa_PF_${formPassaporteId.slice(0, 8)}.pdf`;
+            storagePath = `passaporte/${formPassaporteId}/boleto-${Date.now()}-${crypto.randomBytes(5).toString('hex')}.pdf`;
+
+            const { error: uploadError } = await supabase.storage
+                .from('passaporte-documentos')
+                .upload(storagePath, req.file.buffer, {
+                    contentType: 'application/pdf',
+                    upsert: false
+                });
+
+            if (uploadError) throw uploadError;
+
+            const { data: documento, error: documentoError } = await supabase
+                .from('form_passaporte_documentos')
+                .insert({
+                    form_passaporte_id: formPassaporteId,
+                    tipo: 'boleto_pf',
+                    status: 'armazenado',
+                    storage_path: storagePath,
+                    nome_arquivo: nomeArquivo,
+                    mime_type: 'application/pdf',
+                    tamanho_bytes: req.file.size,
+                    codigo_confirmacao: codigo
+                })
+                .select('id')
+                .single();
+
+            if (documentoError) {
+                await supabase.storage.from('passaporte-documentos').remove([storagePath]);
+                throw documentoError;
+            }
+
+            if (modoArmazenamentoTeste) {
+                return res.status(200).json({
+                    success: true,
+                    modo_teste: true,
+                    message: 'PDF armazenado e registrado. Nenhuma mensagem foi enviada.'
+                });
+            }
+
+            const pdfEnviado = await enviarPDFWhatsApp(
+                pedido.telefone,
+                req.file.buffer,
+                pedido.nome,
+                nomeArquivo
+            );
+
+            if (!pdfEnviado) {
+                return res.status(502).json({
+                    success: false,
+                    message: 'A guia foi armazenada, mas o envio do PDF pelo WhatsApp não foi confirmado.'
+                });
+            }
+
+            const { error: atualizacaoError } = await supabase
+                .from('form_passaporte_documentos')
+                .update({ status: 'enviado', enviado_em: new Date().toISOString() })
+                .eq('id', documento.id);
+
+            if (atualizacaoError) throw atualizacaoError;
+
+            const primeiroNome = pedido.nome?.trim().split(/\s+/)[0] || 'Cliente';
+            const mensagem = `Olá ${primeiroNome}! Segue a guia da taxa oficial da Polícia Federal para o seu passaporte.\n\nEsta é a taxa do governo; não é o pagamento dos serviços da GetVisa.\n\nPara confirmar que recebeu a guia, responda: RECEBI ${codigo.slice(0, 4)}-${codigo.slice(4)}. Essa confirmação registra apenas o recebimento, não o pagamento.`;
+
+            const textoEnviado = await enviarWhatsApp(pedido.telefone, mensagem);
+            if (!textoEnviado) {
+                return res.status(502).json({
+                    success: false,
+                    documento_enviado: true,
+                    codigo_confirmacao: `${codigo.slice(0, 4)}-${codigo.slice(4)}`,
+                    message: 'O PDF foi enviado, mas a instrução de confirmação não foi. O código aparece para a equipe.'
+                });
+            }
+
+
+            return res.json({
+                success: true,
+                message: 'Guia enviada pelo WhatsApp.',
+                codigo_confirmacao: `${codigo.slice(0, 4)}-${codigo.slice(4)}`
+            });
+        } catch (error) {
+            console.error('Erro ao enviar guia de passaporte:', error);
+            return res.status(500).json({ success: false, message: 'Não foi possível enviar a guia.' });
+        }
+    }
+);
+
+app.get('/api/admin/passaporte/comprovantes-pendentes', auth.verificarAdmin, async (req, res) => {
+    try {
+        const { data, error } = await supabase
+            .from('form_passaporte_comprovantes_pendentes')
+            .select('id, telefone_remetente, nome_arquivo, mime_type, tamanho_bytes, recebido_em')
+            .eq('status', 'pendente')
+            .order('recebido_em', { ascending: false })
+            .limit(100);
+
+        if (error) throw error;
+        return res.json({ success: true, comprovantes: data || [] });
+    } catch (error) {
+        console.error('Erro ao listar comprovantes pendentes:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível carregar a fila.' });
+    }
+});
+
+app.get('/api/admin/passaporte/comprovantes-pendentes/:id/arquivo', auth.verificarAdmin, async (req, res) => {
+    try {
+        const id = String(req.params.id || '');
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+            return res.status(400).send('Comprovante inválido.');
+        }
+
+        const { data: comprovante, error } = await supabase
+            .from('form_passaporte_comprovantes_pendentes')
+            .select('storage_path, nome_arquivo, mime_type')
+            .eq('id', id)
+            .eq('status', 'pendente')
+            .maybeSingle();
+
+        if (error) throw error;
+        if (!comprovante) return res.status(404).send('Comprovante não encontrado.');
+
+        const tiposPermitidos = new Set([
+            'application/pdf',
+            'image/jpeg',
+            'image/png',
+            'image/webp'
+        ]);
+        if (!tiposPermitidos.has(comprovante.mime_type)) {
+            return res.status(415).send('Tipo de arquivo não permitido.');
+        }
+
+        const { data: arquivo, error: downloadError } = await supabase.storage
+            .from('passaporte-documentos')
+            .download(comprovante.storage_path);
+
+        if (downloadError) throw downloadError;
+
+        const buffer = Buffer.from(await arquivo.arrayBuffer());
+        const nomeSeguro = String(comprovante.nome_arquivo || 'comprovante')
+            .replace(/[^a-zA-Z0-9._-]/g, '_');
+
+        res.setHeader('Content-Type', comprovante.mime_type);
+        res.setHeader('Content-Disposition', `inline; filename="${nomeSeguro}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.send(buffer);
+    } catch (error) {
+        console.error('Erro ao abrir comprovante pendente:', error);
+        return res.status(500).send('Não foi possível abrir o comprovante.');
+    }
+});
+
+app.post('/api/admin/passaporte/comprovantes-pendentes/:id/vincular', auth.verificarAdmin, async (req, res) => {
+    let documentoId = null;
+
+    try {
+        const id = String(req.params.id || '');
+        const formPassaporteId = String(req.body?.form_passaporte_id || '');
+        const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+        if (!uuid.test(id) || !uuid.test(formPassaporteId)) {
+            return res.status(400).json({ success: false, message: 'Identificador inválido.' });
+        }
+
+        const { data: comprovante, error: comprovanteError } = await supabase
+            .from('form_passaporte_comprovantes_pendentes')
+            .select('id, storage_path, nome_arquivo, mime_type, tamanho_bytes, recebido_em')
+            .eq('id', id)
+            .eq('status', 'pendente')
+            .maybeSingle();
+
+        if (comprovanteError) throw comprovanteError;
+        if (!comprovante) {
+            return res.status(404).json({ success: false, message: 'Comprovante pendente não encontrado.' });
+        }
+
+        const { data: pedido, error: pedidoError } = await supabase
+            .from('form_passaporte')
+            .select('id')
+            .eq('id', formPassaporteId)
+            .maybeSingle();
+
+        if (pedidoError) throw pedidoError;
+        if (!pedido) {
+            return res.status(404).json({ success: false, message: 'Pedido de passaporte não encontrado.' });
+        }
+
+        const { data: documento, error: insertError } = await supabase
+            .from('form_passaporte_documentos')
+            .insert({
+                form_passaporte_id: formPassaporteId,
+                tipo: 'comprovante_pf',
+                status: 'em_conferencia',
+                storage_path: comprovante.storage_path,
+                nome_arquivo: comprovante.nome_arquivo,
+                mime_type: comprovante.mime_type,
+                tamanho_bytes: comprovante.tamanho_bytes,
+                recebido_em: comprovante.recebido_em
+            })
+            .select('id')
+            .single();
+
+        if (insertError) throw insertError;
+        documentoId = documento.id;
+
+        const { data: atualizado, error: updateError } = await supabase
+            .from('form_passaporte_comprovantes_pendentes')
+            .update({
+                status: 'vinculado',
+                form_passaporte_id: formPassaporteId,
+                documento_id: documentoId,
+                vinculado_em: new Date().toISOString()
+            })
+            .eq('id', id)
+            .eq('status', 'pendente')
+            .select('id')
+            .maybeSingle();
+
+        if (updateError) throw updateError;
+        if (!atualizado) {
+            await supabase.from('form_passaporte_documentos').delete().eq('id', documentoId);
+            return res.status(409).json({ success: false, message: 'O comprovante já foi tratado por outra pessoa.' });
+        }
+
+        return res.json({ success: true, documento_id: documentoId });
+    } catch (error) {
+        if (documentoId) {
+            await supabase.from('form_passaporte_documentos').delete().eq('id', documentoId);
+        }
+        console.error('Erro ao vincular comprovante:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível vincular o comprovante.' });
+    }
+});
+
+app.post('/api/admin/passaporte/comprovantes-pendentes/:id/recusar', auth.verificarAdmin, async (req, res) => {
+    try {
+        const id = String(req.params.id || '');
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+            return res.status(400).json({ success: false, message: 'Comprovante inválido.' });
+        }
+
+        const { data, error } = await supabase
+            .from('form_passaporte_comprovantes_pendentes')
+            .update({ status: 'recusado' })
+            .eq('id', id)
+            .eq('status', 'pendente')
+            .select('id')
+            .maybeSingle();
+
+        if (error) throw error;
+        if (!data) {
+            return res.status(404).json({ success: false, message: 'Comprovante pendente não encontrado.' });
+        }
+
+        return res.json({ success: true });
+    } catch (error) {
+        console.error('Erro ao recusar comprovante:', error);
+        return res.status(500).json({ success: false, message: 'Não foi possível recusar o comprovante.' });
+    }
+});
+
 app.get('/api/dashboard-data', auth.verificarApiKey, async (req, res) => {
     try {
         const { data: clientes, error: clientesError } = await supabase.from('clientes').select('*').order('created_at', { ascending: false });
